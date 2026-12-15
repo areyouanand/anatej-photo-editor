@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,288 +37,178 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anatej.photo.ui.components.AnatejBackdrop
+import com.anatej.photo.ui.components.AnatejButton
 import com.anatej.photo.ui.components.ApertureMark
-import com.anatej.photo.ui.components.Hairline
 import com.anatej.photo.ui.components.MonoLabel
-import com.anatej.photo.ui.components.PerforationStrip
-import com.anatej.photo.ui.theme.DesignMode
-import com.anatej.photo.ui.theme.LocalAnatej
-
-private data class Feature(val number: String, val title: String, val body: String, val tag: String)
-
-private val features = listOf(
-    Feature("01", "Portrait light", "Relight the subject after the shot. Drag to place, then tune intensity, radius and warmth.", "SCAN + LIGHT"),
-    Feature("02", "Auto rescue", "A histogram-aware repair for underexposed frames. Lifts shadows without flattening skin.", "AUTO"),
-    Feature("03", "Film stocks", "Camera-inspired looks from Fujifilm, Nikon and Hasselblad, plus a clean basic set.", "FILM")
-)
+import com.anatej.photo.ui.theme.Pal
 
 @Composable
 fun HomeScreen(
     hasSession: Boolean,
+    sessionName: String,
     onOpenPhoto: () -> Unit,
     onResume: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit
 ) {
-    val t = LocalAnatej.current
-
     AnatejBackdrop {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp)
+                .padding(horizontal = 20.dp)
         ) {
-            Spacer(Modifier.height(12.dp))
-
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text(
                         text = "ANATEJ",
                         style = MaterialTheme.typography.labelMedium,
-                        color = t.accent,
-                        letterSpacing = 6.sp,
+                        color = Pal.Accent,
+                        letterSpacing = 5.sp,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = "PHOTO EDITOR",
                         style = MaterialTheme.typography.labelSmall,
-                        color = t.textDim,
-                        letterSpacing = 2.4.sp,
-                        fontFamily = FontFamily.Monospace
+                        color = Pal.TextDim,
+                        letterSpacing = 2.2.sp
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "Settings",
-                        tint = t.text,
-                        modifier = Modifier.size(21.dp)
-                    )
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Pal.Text, modifier = Modifier.size(21.dp))
                 }
             }
 
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(26.dp))
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(252.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Brush.linearGradient(listOf(Pal.Surface2, Pal.Surface)))
+                    .border(1.dp, Pal.Line, RoundedCornerShape(26.dp))
+                    .padding(22.dp)
             ) {
                 ApertureMark(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(286.dp)
-                        .offset(x = 56.dp, y = (-18).dp),
-                    color = t.accent.copy(alpha = if (t.mode == DesignMode.Signature) 0.62f else 0.48f)
+                        .offset(x = 58.dp, y = (-52).dp)
+                        .size(230.dp),
+                    color = Pal.Accent.copy(alpha = 0.55f)
                 )
-                Column(Modifier.align(Alignment.BottomStart)) {
-                    MonoLabel("OFFLINE DARKROOM · NO. 001", t.accent)
-                    Spacer(Modifier.height(12.dp))
+                Column(Modifier.fillMaxWidth(0.78f)) {
+                    MonoLabel("OFFLINE DARKROOM", Pal.Accent)
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Light, shaped",
-                        style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 44.sp,
-                            lineHeight = 46.sp
-                        ),
-                        color = t.text
+                        text = "Your pocket\ndarkroom.",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = Pal.Text
                     )
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "by hand.",
-                        style = MaterialTheme.typography.displayLarge.copy(
-                            fontSize = 44.sp,
-                            lineHeight = 46.sp
-                        ),
-                        color = t.accent
+                        text = "Portrait relight, film stocks, 3D LUTs and precise crop — all on this phone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Pal.TextDim
                     )
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-
-            Text(
-                text = "A quiet photo editor for portraits and film. Relight a face, rescue a dark frame, finish it with a classic stock.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = t.textDim,
-                modifier = Modifier.widthIn(max = 420.dp)
-            )
-
-            Spacer(Modifier.height(26.dp))
-
-            val cardShape = RoundedCornerShape(t.cardCorner)
-            val cardColor = if (t.mode == DesignMode.Expressive) t.panelAlt else t.panel
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(cardColor, cardColor.copy(alpha = 0.86f))
-                        )
-                    )
-                    .border(1.dp, if (t.mode == DesignMode.Expressive) Color.Transparent else t.line, cardShape)
-                    .clickable { onOpenPhoto() }
-                    .padding(horizontal = 18.dp, vertical = 20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(t.accent),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "+",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = t.accentInk,
-                        fontSize = 28.sp
-                    )
-                }
-                Spacer(Modifier.size(16.dp))
-                Column(Modifier.weight(1f)) {
-                    MonoLabel("BEGIN A SESSION", t.textDim)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Open a photograph",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = t.text
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = "JPEG · PNG · HEIC · max 51 MP decode",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = t.textDim,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-                Text(
-                    text = "→",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = t.accent
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(100))
-                    .clickable { onOpenLibrary() }
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MonoLabel("BROWSE OFFLINE LIBRARY", t.accent)
-                Spacer(Modifier.size(6.dp))
-                Text("→", style = MaterialTheme.typography.labelMedium, color = t.accent)
-            }
-
-            if (hasSession) {
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(100))
-                        .clickable { onResume() }
-                        .padding(horizontal = 4.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MonoLabel("CONTINUE LAST FRAME", t.accent)
-                    Spacer(Modifier.size(6.dp))
-                    Text("→", style = MaterialTheme.typography.labelMedium, color = t.accent)
-                }
-            }
-
-            Spacer(Modifier.height(30.dp))
-            PerforationStrip(
-                modifier = Modifier.fillMaxWidth().height(9.dp),
-                color = t.line,
-                holes = 32
-            )
             Spacer(Modifier.height(18.dp))
 
-            features.forEachIndexed { index, feature ->
-                FeatureRow(feature)
-                if (index != features.lastIndex) Hairline(t.line.copy(alpha = 0.7f))
+            if (hasSession) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Pal.Surface2)
+                        .border(1.dp, Pal.Line, RoundedCornerShape(18.dp))
+                        .clickable { onResume() }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        MonoLabel("CONTINUE EDITING", Pal.Accent)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = sessionName.ifBlank { "Current photo" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Pal.Text,
+                            maxLines = 1
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.headlineMedium, color = Pal.Accent)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AnatejButton(
+                    text = "Choose a photo",
+                    onClick = onOpenPhoto,
+                    modifier = Modifier.weight(1.35f)
+                )
+                AnatejButton(
+                    text = "Library",
+                    onClick = onOpenLibrary,
+                    modifier = Modifier.weight(1f),
+                    filled = false
+                )
             }
 
             Spacer(Modifier.height(26.dp))
+            MonoLabel("WHAT'S INSIDE", Pal.TextDim)
+            Spacer(Modifier.height(10.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Badge("100% OFFLINE")
-                Badge("NO ACCOUNT")
-                Badge("NO CLOUD")
+            FeatureCard("01", "Portrait light", "Relight the subject after the shot. One slider for face brightness, advanced tools for direction, softbox or flashlight style.", Pal.Accent)
+            Spacer(Modifier.height(8.dp))
+            FeatureCard("02", "Film looks & LUTs", "31 film-inspired stocks with grain, bloom and halation, plus 3D .cube LUTs with live previews.", Color(0xFF9DC4FF))
+            Spacer(Modifier.height(8.dp))
+            FeatureCard("03", "Crop, straighten, square", "Handle-based crop, aspect locks, straighten, rotate and flip — plus Square Pic with blurred bars.", Color(0xFF9FE3B4))
+
+            Spacer(Modifier.height(22.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Pal.Good))
+                Spacer(Modifier.width(8.dp))
+                MonoLabel("NO NETWORK · NO ACCOUNT · NO TELEMETRY", Pal.TextDim)
             }
-
-            Spacer(Modifier.height(24.dp))
-
-            Text(
-                text = "ANATEJ · BUILT ON-DEVICE · V0.1",
-                style = MaterialTheme.typography.labelSmall,
-                color = t.textDim.copy(alpha = 0.7f),
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 1.4.sp
-            )
-
-            Spacer(Modifier.height(28.dp))
         }
     }
 }
 
 @Composable
-private fun FeatureRow(feature: Feature) {
-    val t = LocalAnatej.current
+private fun FeatureCard(tag: String, title: String, body: String, accent: Color) {
+    val shape = RoundedCornerShape(18.dp)
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Pal.Surface)
+            .border(1.dp, Pal.Line, shape)
+            .padding(14.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Text(
-            text = feature.number,
-            style = MaterialTheme.typography.labelSmall,
-            color = t.accent,
-            fontFamily = FontFamily.Monospace
-        )
-        Spacer(Modifier.size(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = feature.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = t.text
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = feature.body,
-                style = MaterialTheme.typography.bodySmall,
-                color = t.textDim
-            )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(tag, style = MaterialTheme.typography.labelMedium, color = accent)
         }
-        Spacer(Modifier.size(12.dp))
-        Text(
-            text = feature.tag,
-            style = MaterialTheme.typography.labelSmall,
-            color = t.textDim.copy(alpha = 0.75f),
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(top = 3.dp)
-        )
-    }
-}
-
-@Composable
-private fun Badge(text: String) {
-    val t = LocalAnatej.current
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(100))
-            .border(1.dp, t.line, RoundedCornerShape(100))
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = t.textDim,
-            fontFamily = FontFamily.Monospace,
-            letterSpacing = 0.8.sp
-        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = Pal.Text)
+            Spacer(Modifier.height(2.dp))
+            Text(body, style = MaterialTheme.typography.bodySmall, color = Pal.TextDim)
+        }
     }
 }

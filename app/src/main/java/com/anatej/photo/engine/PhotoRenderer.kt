@@ -5,9 +5,11 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import com.anatej.photo.model.Adjustments
+import com.anatej.photo.model.HslSettings
 import com.anatej.photo.model.Look
 import com.anatej.photo.model.Lut3D
 import com.anatej.photo.model.PortraitLight
+import com.anatej.photo.model.ToneCurve
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -33,7 +35,9 @@ object PhotoRenderer {
         lutStrength: Float = 1f,
         subjectMask: Bitmap? = null,
         relightNormals: Bitmap? = null,
-        bakeEffects: Boolean = true
+        bakeEffects: Boolean = true,
+        curve: ToneCurve = ToneCurve.Identity,
+        hsl: HslSettings = HslSettings()
     ): Bitmap {
         val stock = look.scaled(lookStrength)
         val exposure = (adjustments.exposure + stock.exposure).coerceIn(-3f, 3f)
@@ -59,10 +63,13 @@ object PhotoRenderer {
         val pixels = IntArray(w * h)
         out.getPixels(pixels, 0, w, 0, 0, w, h)
 
+        val tint = adjustments.tint.coerceIn(-1f, 1f)
+        val skinSmooth = adjustments.skinSmooth.coerceIn(0f, 1f)
+        val backgroundDim = adjustments.backgroundDim.coerceIn(0f, 1f)
         val gain = 2f.pow(exposure)
-        val rg = gain * (1f + warmth * 0.18f)
-        val gg = gain * (1f - kotlin.math.abs(warmth) * 0.02f)
-        val bg = gain * (1f - warmth * 0.18f)
+        val rg = gain * (1f + warmth * 0.18f + tint * 0.05f)
+        val gg = gain * (1f - kotlin.math.abs(warmth) * 0.02f - tint * 0.10f)
+        val bg = gain * (1f - warmth * 0.18f + tint * 0.05f)
         val contrastScale = 1f + contrast * 0.9f
         val saturationScale = (1f + saturation).coerceIn(0f, 2.2f)
         val fadeScale = 1f - fade * 0.34f
@@ -80,7 +87,9 @@ object PhotoRenderer {
         val lightOn = bakeEffects && light.enabled && light.intensity > 0.001f
         val activeLut = if (lutStrength > 0.001f) lut else null
         val lutOut = FloatArray(3)
-        val maskAlpha: IntArray? = if (lightOn && light.subjectOnly && subjectMask != null) {
+        val hslOut = FloatArray(3)
+        val needMask = (lightOn && light.subjectOnly) || skinSmooth > 0.01f || (bakeEffects && backgroundDim > 0.01f)
+        val maskAlpha: IntArray? = if (needMask && subjectMask != null) {
             val scaled = if (subjectMask.width == w && subjectMask.height == h) {
                 subjectMask
             } else {
@@ -92,6 +101,9 @@ object PhotoRenderer {
             maskPixels
         } else {
             null
+        }
+        if (skinSmooth > 0.01f && maskAlpha != null) {
+            applySkinSmooth(pixels, w, h, maskAlpha, skinSmooth)
         }
         val normalPixels: IntArray? = if (lightOn && relightNormals != null) {
             val scaled = if (relightNormals.width == w && relightNormals.height == h) {
@@ -113,6 +125,9 @@ object PhotoRenderer {
 
         val invW = 1f / w
         val invH = 1f / h
+        val curveLut: FloatArray? = if (!curve.isIdentity) {
+            FloatArray(256) { curve.evaluate(it / 255f) * 255f }
+        } else null
 
         for (y in 0 until h) {
             val ny = (y + 0.5f) * invH
@@ -134,6 +149,15 @@ object PhotoRenderer {
                     r += (lutOut[0] * 255f - r) * mix
                     g += (lutOut[1] * 255f - g) * mix
                     b += (lutOut[2] * 255f - b) * mix
+                }
+                if (curveLut != null) {
+                    r = curveLut[r.roundToInt().coerceIn(0, 255)]
+                    g = curveLut[g.roundToInt().coerceIn(0, 255)]
+                    b = curveLut[b.roundToInt().coerceIn(0, 255)]
+                }
+                if (!hsl.isIdentity) {
+                    applyHsl(r.coerceIn(0f, 255f), g.coerceIn(0f, 255f), b.coerceIn(0f, 255f), hsl, hslOut)
+                    r = hslOut[0]; g = hslOut[1]; b = hslOut[2]
                 }
 
                 // Exposure + white balance
@@ -220,6 +244,12 @@ object PhotoRenderer {
                     }
                 }
 
+                if (bakeEffects && backgroundDim > 0.01f && maskAlpha != null) {
+                    val m = ((maskAlpha[index] ushr 24) and 0xFF) / 255f
+                    val f = 1f - backgroundDim * 0.72f * (1f - m)
+                    r *= f; g *= f; b *= f
+                }
+
                 if (bakeEffects && vignette > 0f) {
                     val nx = (x + 0.5f) * invW
                     val vx = nx - 0.5f
@@ -275,10 +305,13 @@ object PhotoRenderer {
         val shadowTint = (adjustments.shadowTint + stock.shadowTint).coerceIn(-1f, 1f)
         val highlightTint = (adjustments.highlightTint + stock.highlightTint).coerceIn(-1f, 1f)
 
+        val tint = adjustments.tint.coerceIn(-1f, 1f)
+        val skinSmooth = adjustments.skinSmooth.coerceIn(0f, 1f)
+        val backgroundDim = adjustments.backgroundDim.coerceIn(0f, 1f)
         val gain = 2f.pow(exposure)
-        val rg = gain * (1f + warmth * 0.18f)
-        val gg = gain * (1f - kotlin.math.abs(warmth) * 0.02f)
-        val bg = gain * (1f - warmth * 0.18f)
+        val rg = gain * (1f + warmth * 0.18f + tint * 0.05f)
+        val gg = gain * (1f - kotlin.math.abs(warmth) * 0.02f - tint * 0.10f)
+        val bg = gain * (1f - warmth * 0.18f + tint * 0.05f)
         val contrastScale = 1f + contrast * 0.9f
         val fadeScale = 1f - fade * 0.34f
         val fadeLift = fade * 23f
@@ -346,6 +379,84 @@ object PhotoRenderer {
         result = concat(result, fadeMatrix)
         result = concat(result, splitMatrix)
         return result
+    }
+
+    private fun applySkinSmooth(pixels: IntArray, w: Int, h: Int, mask: IntArray, amount: Float) {
+        val r = FloatArray(w * h) { ((pixels[it] shr 16) and 0xFF).toFloat() }
+        val g = FloatArray(w * h) { ((pixels[it] shr 8) and 0xFF).toFloat() }
+        val b = FloatArray(w * h) { (pixels[it] and 0xFF).toFloat() }
+        val br = blurChannel(r, w, h, 3)
+        val bg = blurChannel(g, w, h, 3)
+        val bb = blurChannel(b, w, h, 3)
+        for (i in pixels.indices) {
+            val m = ((mask[i] ushr 24) and 0xFF) / 255f
+            val f = (amount * m * 0.92f).coerceIn(0f, 1f)
+            if (f <= 0.002f) continue
+            val ri = (r[i] + (br[i] - r[i]) * f).roundToInt().coerceIn(0, 255)
+            val gi = (g[i] + (bg[i] - g[i]) * f).roundToInt().coerceIn(0, 255)
+            val bi = (b[i] + (bb[i] - b[i]) * f).roundToInt().coerceIn(0, 255)
+            pixels[i] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+        }
+    }
+
+    private fun applyHsl(r255: Float, g255: Float, b255: Float, hsl: HslSettings, out: FloatArray) {
+        val r = r255 / 255f
+        val g = g255 / 255f
+        val b = b255 / 255f
+        val maxc = max(r, max(g, b))
+        val minc = min(r, min(g, b))
+        var l = (maxc + minc) * 0.5f
+        var s = 0f
+        var h = 0f
+        val delta = maxc - minc
+        if (delta > 0.00001f) {
+            s = if (l > 0.5f) delta / (2f - maxc - minc) else delta / (maxc + minc)
+            h = when (maxc) {
+                r -> ((g - b) / delta + if (g < b) 6f else 0f)
+                g -> (b - r) / delta + 2f
+                else -> (r - g) / delta + 4f
+            } * 60f
+        }
+        val centers = floatArrayOf(0f, 30f, 60f, 120f, 180f, 240f, 280f, 320f)
+        var hueShift = 0f
+        var satShift = 0f
+        var lumShift = 0f
+        for (band in 0 until 8) {
+            var d = kotlin.math.abs(h - centers[band])
+            if (d > 180f) d = 360f - d
+            val wgt = (1f - d / 55f).coerceIn(0f, 1f)
+            if (wgt > 0f) {
+                hueShift += wgt * hsl.hue[band] * 32f
+                satShift += wgt * hsl.saturation[band]
+                lumShift += wgt * hsl.luminance[band]
+            }
+        }
+        if (kotlin.math.abs(hueShift) > 0.01f) h = (h + hueShift + 360f) % 360f
+        s = (s * (1f + satShift * 0.85f)).coerceIn(0f, 1f)
+        l = if (lumShift >= 0f) l + (1f - l) * lumShift * 0.45f else l * (1f + lumShift * 0.55f)
+        l = l.coerceIn(0f, 1f)
+
+        if (s <= 0.0001f) {
+            out[0] = l * 255f; out[1] = l * 255f; out[2] = l * 255f
+            return
+        }
+        val q = if (l < 0.5f) l * (1f + s) else l + s - l * s
+        val p = 2f * l - q
+        val hk = h / 360f
+        fun hue2rgb(tIn: Float): Float {
+            var t = tIn
+            if (t < 0f) t += 1f
+            if (t > 1f) t -= 1f
+            return when {
+                t < 1f / 6f -> p + (q - p) * 6f * t
+                t < 1f / 2f -> q
+                t < 2f / 3f -> p + (q - p) * (2f / 3f - t) * 6f
+                else -> p
+            }
+        }
+        out[0] = hue2rgb(hk + 1f / 3f) * 255f
+        out[1] = hue2rgb(hk) * 255f
+        out[2] = hue2rgb(hk - 1f / 3f) * 255f
     }
 
     private fun identity(): FloatArray = floatArrayOf(

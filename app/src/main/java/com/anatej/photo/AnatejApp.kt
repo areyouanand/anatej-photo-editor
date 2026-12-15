@@ -32,23 +32,25 @@ import com.anatej.photo.ui.home.HomeScreen
 import com.anatej.photo.ui.library.LibraryScreen
 import com.anatej.photo.ui.settings.SettingsScreen
 import com.anatej.photo.ui.theme.AnatejTheme
-import com.anatej.photo.ui.theme.DesignMode
 
 @Composable
 fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context) }
 
-    var designName by remember { mutableStateOf(settings.designMode.name) }
-    val mode = runCatching { DesignMode.valueOf(designName) }.getOrDefault(DesignMode.Signature)
     var scanOnImport by remember { mutableStateOf(settings.scanOnImport) }
     var subjectMasking by remember { mutableStateOf(settings.subjectMasking) }
     var exportQuality by remember { mutableStateOf(settings.exportQuality) }
     var preserveExif by remember { mutableStateOf(settings.preserveExif) }
+    var exportFormat by remember { mutableStateOf(settings.exportFormat) }
+    var exportMaxDim by remember { mutableStateOf(settings.exportMaxDim) }
+    var watermarkEnabled by remember { mutableStateOf(settings.watermarkEnabled) }
+    var watermarkText by remember { mutableStateOf(settings.watermarkText) }
 
     var screen by rememberSaveable { mutableStateOf("home") }
     var returnScreen by rememberSaveable { mutableStateOf("home") }
     var showSources by rememberSaveable { mutableStateOf(false) }
+    var sessionName by rememberSaveable { mutableStateOf("") }
 
     val viewModel: EditorViewModel = viewModel()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -75,26 +77,27 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
         acceptUri(uri)
     }
 
-    val openPhoto: () -> Unit = { showSources = true }
     val openSettings: () -> Unit = {
         returnScreen = screen
         screen = "settings"
     }
-    val openLibrary: () -> Unit = { screen = "library" }
 
-    AnatejTheme(mode = mode) {
+    AnatejTheme {
         Box(Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = screen,
-                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(110)) },
                 label = "screen"
             ) { target ->
                 when (target) {
                     "editor" -> EditorScreen(
                         viewModel = viewModel,
                         state = state,
-                        onBack = { screen = "home" },
-                        onOpenPhoto = openPhoto
+                        onBack = {
+                            sessionName = if (state.source != null) state.photoName else ""
+                            screen = "home"
+                        },
+                        onOpenPhoto = { showSources = true }
                     )
 
                     "library" -> LibraryScreen(
@@ -102,15 +105,12 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
                         onPick = { uri ->
                             viewModel.loadPhoto(uri, scanOnImport, subjectMasking)
                             screen = "editor"
-                        }
+                        },
+                        batchProgress = state.batchProgress,
+                        onBatchExport = { uris -> viewModel.batchExport(uris) }
                     )
 
                     "settings" -> SettingsScreen(
-                        mode = mode,
-                        onModeChange = { newMode ->
-                            designName = newMode.name
-                            settings.designMode = newMode
-                        },
                         scanOnImport = scanOnImport,
                         onScanOnImportChange = { value ->
                             scanOnImport = value
@@ -131,23 +131,56 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
                             preserveExif = value
                             settings.preserveExif = value
                         },
+                        exportFormat = exportFormat,
+                        onExportFormatChange = { value ->
+                            exportFormat = value
+                            settings.exportFormat = value
+                        },
+                        exportMaxDim = exportMaxDim,
+                        onExportMaxDimChange = { value ->
+                            exportMaxDim = value
+                            settings.exportMaxDim = value
+                        },
+                        watermarkEnabled = watermarkEnabled,
+                        onWatermarkEnabledChange = { value ->
+                            watermarkEnabled = value
+                            settings.watermarkEnabled = value
+                        },
+                        watermarkText = watermarkText,
+                        onWatermarkTextChange = { value ->
+                            watermarkText = value
+                            settings.watermarkText = value
+                        },
                         onBack = { screen = returnScreen },
                         onRestoreDefaults = {
                             settings.restoreDefaults()
-                            designName = settings.designMode.name
                             scanOnImport = settings.scanOnImport
                             subjectMasking = settings.subjectMasking
                             exportQuality = settings.exportQuality
                             preserveExif = settings.preserveExif
+                            exportFormat = settings.exportFormat
+                            exportMaxDim = settings.exportMaxDim
+                            watermarkEnabled = settings.watermarkEnabled
+                            watermarkText = settings.watermarkText
+                            viewModel.reloadFromSettings()
                         }
                     )
 
                     else -> HomeScreen(
-                        hasSession = state.source != null,
-                        onOpenPhoto = openPhoto,
-                        onResume = { screen = "editor" },
+                        hasSession = state.source != null || state.hasSavedSession,
+                        sessionName = if (state.source != null) state.photoName
+                        else (state.savedSessionName ?: sessionName),
+                        onOpenPhoto = { showSources = true },
+                        onResume = {
+                            if (state.source != null) {
+                                screen = "editor"
+                            } else {
+                                viewModel.resumeSession()
+                                screen = "editor"
+                            }
+                        },
                         onOpenSettings = openSettings,
-                        onOpenLibrary = openLibrary
+                        onOpenLibrary = { screen = "library" }
                     )
                 }
             }
@@ -170,12 +203,12 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
         }
     }
 
-    BackHandler(enabled = showSources || screen != "home") {
+    BackHandler(enabled = showSources || (screen != "home" && screen != "editor")) {
         when {
             showSources -> showSources = false
             screen == "settings" -> screen = returnScreen
             screen == "library" -> screen = "home"
-            screen == "editor" -> screen = "home"
+            screen == "editor" -> Unit
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.anatej.photo.ui.editor
 
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -41,15 +43,18 @@ import com.anatej.photo.engine.PhotoRenderer
 import com.anatej.photo.model.Adjustments
 import com.anatej.photo.model.CropRect
 import com.anatej.photo.model.Look
+import com.anatej.photo.model.Lut3D
 import com.anatej.photo.model.PortraitLight
 import com.anatej.photo.model.SquareBgStyle
 import com.anatej.photo.ui.components.rememberNoiseImage
-import com.anatej.photo.ui.theme.LocalAnatej
+import com.anatej.photo.ui.theme.Pal
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private fun fitRect(canvasWidth: Float, canvasHeight: Float, contentW: Float, contentH: Float): Rect {
     if (contentW <= 0f || contentH <= 0f) return Rect.Zero
@@ -65,17 +70,12 @@ internal fun straightenZoom(degrees: Float, width: Float, height: Float): Float 
     val a = abs(degrees)
     if (a <= 0.05f) return 1f
     val rad = Math.toRadians(a.toDouble())
-    val c = kotlin.math.cos(rad).toFloat()
-    val s = kotlin.math.sin(rad).toFloat()
+    val c = cos(rad).toFloat()
+    val s = sin(rad).toFloat()
     val ratio = if (width > 0f && height > 0f) max(width / height, height / width) else 1f
     return (c + ratio * s).coerceIn(1f, 2.6f)
 }
 
-/**
- * Float-safe clamp. `coerceIn` throws when float rounding makes `max < min` by an
- * epsilon (e.g. clamping a crop edge to `right - minSize` when `right == minSize`),
- * so geometry helpers use this instead.
- */
 private fun clampTo(value: Float, min: Float, max: Float): Float =
     if (max <= min) min else value.coerceIn(min, max)
 
@@ -90,12 +90,6 @@ private const val HANDLE_L = 7
 private const val HANDLE_R = 8
 private const val HANDLE_MOVE = 9
 
-/**
- * The editing viewport. The base grade is a colour matrix (GPU-cheap); when a 3D LUT is
- * active the base is pre-baked on the CPU instead. Portrait light, vignette, bloom, halation
- * and grain are blend-mode overlays, and the crop tool supports interactive corner/edge handles
- * with a non-destructive cropped viewport when outside the Crop tab.
- */
 @Composable
 fun EditorCanvas(
     bitmap: Bitmap,
@@ -104,18 +98,23 @@ fun EditorCanvas(
     lookStrength: Float,
     light: PortraitLight,
     lutPreview: Bitmap?,
+    lut: Lut3D? = null,
+    lutStrength: Float = 1f,
     subjectMask: Bitmap?,
     relightOverlay: Bitmap?,
     relightShadow: Bitmap?,
     bloomOverlay: Bitmap? = null,
     compare: Boolean,
+    compareSplit: Boolean = false,
+    splitFraction: Float = 0.5f,
+    onSplitChange: (Float) -> Unit = {},
     lightEditable: Boolean,
     cropEditable: Boolean = false,
     crop: CropRect = CropRect.Full,
     onCropChange: (CropRect) -> Unit = {},
     squarePic: Boolean = false,
-    squareBlur: Float = 0.75f,
     squareBgStyle: SquareBgStyle = SquareBgStyle.Blur,
+    squareBg: Bitmap? = null,
     showMask: Boolean = false,
     zoom: Float,
     pan: Offset,
@@ -124,20 +123,31 @@ fun EditorCanvas(
     onLightPosition: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tokens = LocalAnatej.current
-    val display = lutPreview ?: bitmap
+    val display = if (compare) bitmap else (lutPreview ?: bitmap)
+    val gpuLutActive = !compare && lut != null && lutPreview == null && lutStrength > 0.001f && Build.VERSION.SDK_INT >= 33
+    val gpuLutAtlas = remember(lut, gpuLutActive) {
+        if (gpuLutActive && lut != null) GpuLut.buildAtlas(lut) else null
+    }
+    val gpuLutRenderer = remember(display, gpuLutAtlas) {
+        if (Build.VERSION.SDK_INT >= 33 && gpuLutAtlas != null && lut != null) {
+            val r = GpuLut.Renderer(display, gpuLutAtlas, lut.size)
+            if (r.active) r else null
+        } else null
+    }
+    val previewMatrix = remember(adjustments, look, lookStrength) {
+        PhotoRenderer.previewMatrix(adjustments, look, lookStrength)
+    }
     val sourceImage = remember(bitmap) { bitmap.asImageBitmap() }
     val displayImage = remember(display) { display.asImageBitmap() }
     val maskImage = remember(subjectMask) { subjectMask?.asImageBitmap() }
     val overlayImage = remember(relightOverlay) { relightOverlay?.asImageBitmap() }
     val bloomImage = remember(bloomOverlay) { bloomOverlay?.asImageBitmap() }
     val shadowImage = remember(relightShadow) { relightShadow?.asImageBitmap() }
+    val squareBgImage = remember(squareBg) { squareBg?.asImageBitmap() }
     val noise = rememberNoiseImage()
     val stock = remember(look, lookStrength) { look.scaled(lookStrength) }
-    val filter = remember(adjustments, look, lookStrength) {
-        ColorFilter.colorMatrix(
-            ColorMatrix(PhotoRenderer.previewMatrix(adjustments, look, lookStrength))
-        )
+    val filter = remember(previewMatrix) {
+        ColorFilter.colorMatrix(ColorMatrix(previewMatrix))
     }
     val halationFilter = remember {
         ColorFilter.colorMatrix(
@@ -158,6 +168,7 @@ fun EditorCanvas(
     val halation = (adjustments.halation + stock.halation).coerceIn(0f, 1f)
     val lightOn = light.enabled && !compare
     val useMask = light.subjectOnly && maskImage != null
+    val backgroundDim = adjustments.backgroundDim.coerceIn(0f, 1f)
 
     val zoomNow by rememberUpdatedState(zoom)
     val panNow by rememberUpdatedState(pan)
@@ -165,9 +176,11 @@ fun EditorCanvas(
     val cropNow by rememberUpdatedState(crop)
     val cropCallback by rememberUpdatedState(onCropChange)
     val cropEditableNow by rememberUpdatedState(cropEditable)
+    val compareSplitNow by rememberUpdatedState(compareSplit)
+    val splitCallback by rememberUpdatedState(onSplitChange)
 
     val gestureModifier = Modifier
-        .pointerInput(bitmap, display, lightEditable, light.enabled, cropEditable) {
+        .pointerInput(bitmap, display, lightEditable, light.enabled, cropEditable, compareSplit) {
             val viewportW = size.width.toFloat()
             val viewportH = size.height.toFloat()
             val fullBase = fitRect(viewportW, viewportH, display.width.toFloat(), display.height.toFloat())
@@ -175,28 +188,16 @@ fun EditorCanvas(
             fun activeBase(): Rect {
                 val c = cropNow
                 return if (!cropEditableNow && c.isCropped) {
-                    fitRect(
-                        viewportW,
-                        viewportH,
-                        c.width * display.width.toFloat(),
-                        c.height * display.height.toFloat()
-                    )
-                } else {
-                    fullBase
-                }
+                    fitRect(viewportW, viewportH, c.width * display.width.toFloat(), c.height * display.height.toFloat())
+                } else fullBase
             }
 
             fun clampPan(candidate: Offset, zoomValue: Float): Offset {
                 val base = activeBase()
-                if (zoomValue <= 1.001f || base.width <= 0f || base.height <= 0f) {
-                    return Offset.Zero
-                }
+                if (zoomValue <= 1.001f || base.width <= 0f || base.height <= 0f) return Offset.Zero
                 val maxX = ((base.width * zoomValue - viewportW) / 2f).coerceAtLeast(0f)
                 val maxY = ((base.height * zoomValue - viewportH) / 2f).coerceAtLeast(0f)
-                return Offset(
-                    candidate.x.coerceIn(-maxX, maxX),
-                    candidate.y.coerceIn(-maxY, maxY)
-                )
+                return Offset(candidate.x.coerceIn(-maxX, maxX), candidate.y.coerceIn(-maxY, maxY))
             }
 
             fun currentViewRect(): Rect {
@@ -208,25 +209,33 @@ fun EditorCanvas(
                 return Rect(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
             }
 
-            fun currentFullRect(): Rect {
-                val vr = currentViewRect()
-                val c = cropNow
-                if (!cropEditableNow && c.isCropped) {
-                    val fw = vr.width / c.width
-                    val fh = vr.height / c.height
-                    val fl = vr.left - c.left * fw
-                    val ft = vr.top - c.top * fh
-                    return Rect(fl, ft, fl + fw, ft + fh)
-                }
-                return vr
-            }
-
             fun placeLight(position: Offset) {
-                val rect = currentFullRect()
-                if (rect.width <= 0f || rect.height <= 0f) return
-                val nx = ((position.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                val ny = ((position.y - rect.top) / rect.height).coerceIn(0f, 1f)
-                onLightPosition(nx, ny)
+                val vr = currentViewRect()
+                if (vr.width <= 0f || vr.height <= 0f) return
+                val c = cropNow
+                var ux = position.x
+                var uy = position.y
+                val deg = if (!cropEditableNow) c.straighten else 0f
+                if (abs(deg) > 0.05f) {
+                    val sZoom = straightenZoom(deg, vr.width, vr.height)
+                    val dx = (position.x - vr.center.x) / sZoom
+                    val dy = (position.y - vr.center.y) / sZoom
+                    val rad = Math.toRadians(deg.toDouble())
+                    val cs = cos(rad).toFloat()
+                    val sn = sin(rad).toFloat()
+                    ux = vr.center.x + dx * cs + dy * sn
+                    uy = vr.center.y - dx * sn + dy * cs
+                }
+                val nx: Float
+                val ny: Float
+                if (!cropEditableNow && c.isCropped) {
+                    nx = c.left + (ux - vr.left) / vr.width * c.width
+                    ny = c.top + (uy - vr.top) / vr.height * c.height
+                } else {
+                    nx = (ux - vr.left) / vr.width
+                    ny = (uy - vr.top) / vr.height
+                }
+                onLightPosition(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
             }
 
             fun detectCropHandle(pos: Offset, rect: Rect, c: CropRect): Int {
@@ -235,7 +244,6 @@ fun EditorCanvas(
                 val cr = rect.left + c.right * rect.width
                 val cb = rect.top + c.bottom * rect.height
                 val hit = 34.dp.toPx()
-
                 fun dist(x: Float, y: Float) = hypot(pos.x - x, pos.y - y)
                 val dTL = dist(cl, ct)
                 val dTR = dist(cr, ct)
@@ -256,7 +264,6 @@ fun EditorCanvas(
                 if (inX && abs(pos.y - cb) <= hit * 0.75f) return HANDLE_B
                 if (inY && abs(pos.x - cl) <= hit * 0.75f) return HANDLE_L
                 if (inY && abs(pos.x - cr) <= hit * 0.75f) return HANDLE_R
-                if (pos.x in cl..cr && pos.y in ct..cb) return HANDLE_MOVE
                 return HANDLE_MOVE
             }
 
@@ -269,12 +276,10 @@ fun EditorCanvas(
                     c.aspectLock > 0f -> (c.aspectLock / photoAspect).coerceAtLeast(0.05f)
                     else -> 0f
                 }
-
                 var l = c.left
                 var t = c.top
                 var r = c.right
                 var b = c.bottom
-
                 if (handle == HANDLE_MOVE) {
                     val w = c.width
                     val h = c.height
@@ -283,7 +288,6 @@ fun EditorCanvas(
                     cropCallback(c.copy(left = l, top = t, right = l + w, bottom = t + h))
                     return
                 }
-
                 if (lockedRatio <= 0f) {
                     when (handle) {
                         HANDLE_TL -> {
@@ -309,38 +313,33 @@ fun EditorCanvas(
                     }
                     cropCallback(c.copy(left = l, top = t, right = r, bottom = b))
                 } else {
-                    // Aspect-locked resize anchored at the opposite corner or edge center
                     val minW = max(minSize, minSize * lockedRatio)
                     when (handle) {
                         HANDLE_BR, HANDLE_R, HANDLE_B -> {
                             val maxW = min(1f - l, (1f - t) * lockedRatio)
                             val deltaW = if (handle == HANDLE_B) dyNorm * lockedRatio else dxNorm
                             val newW = clampTo(r - l + deltaW, minW.coerceAtMost(maxW), maxW)
-                            val newH = newW / lockedRatio
                             r = l + newW
-                            b = t + newH
+                            b = t + newW / lockedRatio
                         }
                         HANDLE_TL, HANDLE_L, HANDLE_T -> {
                             val maxW = min(r, b * lockedRatio)
                             val deltaW = if (handle == HANDLE_T) -dyNorm * lockedRatio else -dxNorm
                             val newW = clampTo(r - l + deltaW, minW.coerceAtMost(maxW), maxW)
-                            val newH = newW / lockedRatio
                             l = r - newW
-                            t = b - newH
+                            t = b - newW / lockedRatio
                         }
                         HANDLE_TR -> {
                             val maxW = min(1f - l, b * lockedRatio)
                             val newW = clampTo(r - l + dxNorm, minW.coerceAtMost(maxW), maxW)
-                            val newH = newW / lockedRatio
                             r = l + newW
-                            t = b - newH
+                            t = b - newW / lockedRatio
                         }
                         HANDLE_BL -> {
                             val maxW = min(r, (1f - t) * lockedRatio)
                             val newW = clampTo(r - l - dxNorm, minW.coerceAtMost(maxW), maxW)
-                            val newH = newW / lockedRatio
                             l = r - newW
-                            b = t + newH
+                            b = t + newW / lockedRatio
                         }
                     }
                     cropCallback(c.copy(left = l, top = t, right = r, bottom = b))
@@ -357,10 +356,7 @@ fun EditorCanvas(
                 val scale = newZoom / oldZoom
                 val newCx = centroid.x + (oldCx - centroid.x) * scale + panChange.x
                 val newCy = centroid.y + (oldCy - centroid.y) * scale + panChange.y
-                transformNow(
-                    newZoom,
-                    clampPan(Offset(newCx - centerX, newCy - centerY), newZoom)
-                )
+                transformNow(newZoom, clampPan(Offset(newCx - centerX, newCy - centerY), newZoom))
             }
 
             awaitEachGesture {
@@ -371,7 +367,6 @@ fun EditorCanvas(
                     val event = awaitPointerEvent()
                     val pressed = event.changes.filter { it.pressed }
                     if (pressed.isEmpty()) break
-
                     if (pressed.size >= 2) {
                         mode = 3
                         val zoomChange = event.calculateZoom()
@@ -383,18 +378,20 @@ fun EditorCanvas(
                         event.changes.forEach { it.consume() }
                     } else {
                         val change = pressed.first()
+                        if (compareSplitNow) {
+                            val f = (change.position.x / viewportW).coerceIn(0.05f, 0.95f)
+                            splitCallback(f)
+                            change.consume()
+                            continue
+                        }
                         when (mode) {
                             3 -> {
                                 val delta = change.position - change.previousPosition
                                 if (delta != Offset.Zero) {
-                                    transformNow(
-                                        zoomNow,
-                                        clampPan(panNow + delta, zoomNow)
-                                    )
+                                    transformNow(zoomNow, clampPan(panNow + delta, zoomNow))
                                     change.consume()
                                 }
                             }
-
                             0 -> {
                                 val total = change.position - down.position
                                 if (total.getDistance() > viewConfiguration.touchSlop) {
@@ -403,52 +400,35 @@ fun EditorCanvas(
                                         val rectNow = currentViewRect()
                                         cropHandle = detectCropHandle(down.position, rectNow, cropNow)
                                         if (rectNow.width > 0f && rectNow.height > 0f) {
-                                            applyCropDrag(
-                                                cropHandle,
-                                                total.x / rectNow.width,
-                                                total.y / rectNow.height
-                                            )
+                                            applyCropDrag(cropHandle, total.x / rectNow.width, total.y / rectNow.height)
                                         }
                                     } else if (lightEditable && light.enabled) {
                                         mode = 1
                                         placeLight(change.position)
                                     } else {
                                         mode = 2
-                                        transformNow(
-                                            zoomNow,
-                                            clampPan(panNow + total, zoomNow)
-                                        )
+                                        transformNow(zoomNow, clampPan(panNow + total, zoomNow))
                                     }
                                     change.consume()
                                 }
                             }
-
                             1 -> {
                                 placeLight(change.position)
                                 change.consume()
                             }
-
                             2 -> {
                                 val delta = change.position - change.previousPosition
                                 if (delta != Offset.Zero) {
-                                    transformNow(
-                                        zoomNow,
-                                        clampPan(panNow + delta, zoomNow)
-                                    )
+                                    transformNow(zoomNow, clampPan(panNow + delta, zoomNow))
                                     change.consume()
                                 }
                             }
-
                             4 -> {
                                 val delta = change.position - change.previousPosition
                                 if (delta != Offset.Zero) {
                                     val rectNow = currentViewRect()
                                     if (rectNow.width > 0f && rectNow.height > 0f) {
-                                        applyCropDrag(
-                                            cropHandle,
-                                            delta.x / rectNow.width,
-                                            delta.y / rectNow.height
-                                        )
+                                        applyCropDrag(cropHandle, delta.x / rectNow.width, delta.y / rectNow.height)
                                     }
                                     change.consume()
                                 }
@@ -458,8 +438,8 @@ fun EditorCanvas(
                 }
             }
         }
-        .pointerInput(cropEditable) {
-            if (cropEditable) return@pointerInput
+        .pointerInput(cropEditable, compareSplit) {
+            if (cropEditable || compareSplit) return@pointerInput
             detectTapGestures(
                 onPress = {
                     val result = kotlinx.coroutines.withTimeoutOrNull(
@@ -488,334 +468,393 @@ fun EditorCanvas(
         val centerX = size.width / 2f + pan.x
         val centerY = size.height / 2f + pan.y
         val sqSide = min(size.width, size.height) * zoom
-        val sqRect = Rect(
-            centerX - sqSide / 2f,
-            centerY - sqSide / 2f,
-            centerX + sqSide / 2f,
-            centerY + sqSide / 2f
-        )
+        val sqRect = Rect(centerX - sqSide / 2f, centerY - sqSide / 2f, centerX + sqSide / 2f, centerY + sqSide / 2f)
 
-        if (squarePic && !compare) {
+        // Square Pic background (behind the fitted photo)
+        if (squarePic && !compare && !cropEditable) {
             clipRect(sqRect.left, sqRect.top, sqRect.right, sqRect.bottom) {
                 when (squareBgStyle) {
                     SquareBgStyle.Black -> drawRect(Color.Black, sqRect.topLeft, sqRect.size)
                     SquareBgStyle.White -> drawRect(Color.White, sqRect.topLeft, sqRect.size)
                     SquareBgStyle.Blur -> {
-                        val bgImage = bloomImage ?: displayImage
-                        val coverScale = max(sqSide / bgImage.width, sqSide / bgImage.height)
-                        val bgW = bgImage.width * coverScale
-                        val bgH = bgImage.height * coverScale
-                        val dstOff = IntOffset(
-                            (sqRect.left - (bgW - sqSide) / 2f).roundToInt(),
-                            (sqRect.top - (bgH - sqSide) / 2f).roundToInt()
-                        )
-                        val dstSz = IntSize(bgW.roundToInt(), bgH.roundToInt())
-                        drawImage(
-                            image = displayImage,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(displayImage.width, displayImage.height),
-                            dstOffset = dstOff,
-                            dstSize = dstSz,
-                            colorFilter = filter,
-                            filterQuality = FilterQuality.Low
-                        )
-                        if (bloomImage != null) {
+                        if (squareBgImage != null) {
                             drawImage(
-                                image = bloomImage,
+                                image = squareBgImage,
                                 srcOffset = IntOffset.Zero,
-                                srcSize = IntSize(bloomImage.width, bloomImage.height),
-                                dstOffset = dstOff,
-                                dstSize = dstSz,
-                                alpha = squareBlur.coerceIn(0.15f, 1f),
+                                srcSize = IntSize(squareBgImage.width, squareBgImage.height),
+                                dstOffset = IntOffset(sqRect.left.roundToInt(), sqRect.top.roundToInt()),
+                                dstSize = IntSize(sqRect.width.roundToInt(), sqRect.height.roundToInt()),
                                 colorFilter = filter,
                                 filterQuality = FilterQuality.Medium
                             )
+                        } else {
+                            val coverScale = max(sqSide / display.width, sqSide / display.height)
+                            val bgW = display.width * coverScale
+                            val bgH = display.height * coverScale
+                            val dstOff = IntOffset(
+                                (sqRect.left - (bgW - sqSide) / 2f).roundToInt(),
+                                (sqRect.top - (bgH - sqSide) / 2f).roundToInt()
+                            )
+                            drawImage(
+                                image = displayImage,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(displayImage.width, displayImage.height),
+                                dstOffset = dstOff,
+                                dstSize = IntSize(bgW.roundToInt(), bgH.roundToInt()),
+                                colorFilter = filter,
+                                filterQuality = FilterQuality.Low
+                            )
                         }
                     }
                 }
             }
         }
 
-        val viewRect = if (squarePic && !compare) {
+        val viewRect = if (squarePic && !compare && !cropEditable) {
             val fitScale = min(sqSide / effW, sqSide / effH)
-            val fitW2 = effW * fitScale
-            val fitH2 = effH * fitScale
+            val fw = effW * fitScale
+            val fh = effH * fitScale
             Rect(
-                sqRect.left + (sqSide - fitW2) / 2f,
-                sqRect.top + (sqSide - fitH2) / 2f,
-                sqRect.left + (sqSide + fitW2) / 2f,
-                sqRect.top + (sqSide + fitH2) / 2f
+                sqRect.left + (sqSide - fw) / 2f,
+                sqRect.top + (sqSide - fh) / 2f,
+                sqRect.left + (sqSide + fw) / 2f,
+                sqRect.top + (sqSide + fh) / 2f
             )
         } else {
-            Rect(
-                centerX - drawW / 2f,
-                centerY - drawH / 2f,
-                centerX + drawW / 2f,
-                centerY + drawH / 2f
-            )
+            Rect(centerX - drawW / 2f, centerY - drawH / 2f, centerX + drawW / 2f, centerY + drawH / 2f)
         }
 
-        val fullRect = if (showCroppedViewport) {
-            val fw = viewRect.width / crop.width
-            val fh = viewRect.height / crop.height
-            val fl = viewRect.left - crop.left * fw
-            val ft = viewRect.top - crop.top * fh
-            Rect(fl, ft, fl + fw, ft + fh)
-        } else {
-            viewRect
-        }
+        fun DrawScope.renderGrade(
+            clip: Rect,
+            full: Rect,
+            pivot: Offset,
+            deg: Float,
+            scale: Float,
+            drawMask: Boolean,
+            asOriginal: Boolean = compare
+        ) {
+            clipRect(clip.left, clip.top, clip.right, clip.bottom) {
+                withTransform({
+                    if (abs(deg) > 0.05f) {
+                        rotate(deg, pivot)
+                        scale(scale, scale, pivot)
+                    }
+                }) {
+                    val renderer = gpuLutRenderer
+                    if (!asOriginal && renderer != null && Build.VERSION.SDK_INT >= 33) {
+                        drawIntoCanvas { canvas ->
+                            renderer.draw(
+                                canvas.nativeCanvas,
+                                previewMatrix,
+                                android.graphics.RectF(full.left, full.top, full.right, full.bottom),
+                                display.width,
+                                display.height,
+                                lutStrength
+                            )
+                        }
+                    } else {
+                        drawImage(
+                            image = if (asOriginal) sourceImage else displayImage,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(
+                                if (asOriginal) bitmap.width else display.width,
+                                if (asOriginal) bitmap.height else display.height
+                            ),
+                            dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                            dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                            colorFilter = if (asOriginal) null else filter,
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
 
-        val straightenDeg = if (compare) 0f else crop.straighten
-        val straightenScale = straightenZoom(straightenDeg, effW, effH)
-        val straightenPivot = if (cropEditable) {
-            Offset(
-                viewRect.left + (crop.left + crop.right) * 0.5f * viewRect.width,
-                viewRect.top + (crop.top + crop.bottom) * 0.5f * viewRect.height
-            )
-        } else {
-            viewRect.center
-        }
+                    if (drawMask && showMask && !asOriginal && maskImage != null) {
+                        drawImage(
+                            image = maskImage,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(maskImage.width, maskImage.height),
+                            dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                            dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                            colorFilter = ColorFilter.tint(Color(1f, 0.45f, 0.15f, 0.55f)),
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
 
-        clipRect(viewRect.left, viewRect.top, viewRect.right, viewRect.bottom) {
-            withTransform({
-                if (abs(straightenDeg) > 0.05f) {
-                    rotate(straightenDeg, straightenPivot)
-                    scale(straightenScale, straightenScale, straightenPivot)
+                    if (!asOriginal) {
+                        val minDim = min(full.width, full.height)
+                        if (lightOn) {
+                            val lx = full.left + light.x * full.width
+                            val ly = full.top + light.y * full.height
+                            val radius = (light.radius.coerceIn(0.08f, 1.6f) * minDim).coerceAtLeast(1f)
+                            val intensity = ((light.intensity / 100f) * 0.30f).coerceIn(0f, 1f)
+                            val shadowX = full.left + (1f - light.x) * full.width
+                            val shadowY = full.top + (1f - light.y) * full.height
+                            val drawShadow: DrawScope.() -> Unit = {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color.Black.copy(alpha = intensity * 0.18f), Color.Transparent),
+                                        center = Offset(shadowX, shadowY),
+                                        radius = radius * 1.1f
+                                    ),
+                                    radius = radius * 1.1f,
+                                    center = Offset(shadowX, shadowY),
+                                    blendMode = BlendMode.Multiply
+                                )
+                            }
+                            val drawRadialKey: DrawScope.() -> Unit = {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color(1f, 0.89f, 0.72f, alpha = intensity * 0.34f),
+                                            Color(1f, 0.84f, 0.63f, alpha = intensity * 0.12f),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(lx, ly),
+                                        radius = radius * 0.85f
+                                    ),
+                                    radius = radius * 0.85f,
+                                    center = Offset(lx, ly),
+                                    blendMode = BlendMode.Screen
+                                )
+                            }
+                            if (shadowImage != null) {
+                                drawImage(
+                                    image = shadowImage,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(shadowImage.width, shadowImage.height),
+                                    dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                    dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                    blendMode = BlendMode.Multiply,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            } else if (useMask && maskImage != null) {
+                                drawIntoCanvas { canvas ->
+                                    canvas.saveLayer(full, Paint())
+                                    drawShadow()
+                                    drawImage(
+                                        image = maskImage,
+                                        srcOffset = IntOffset.Zero,
+                                        srcSize = IntSize(maskImage.width, maskImage.height),
+                                        dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                        dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                        blendMode = BlendMode.DstIn,
+                                        filterQuality = FilterQuality.Medium
+                                    )
+                                    canvas.restore()
+                                }
+                            } else {
+                                drawShadow()
+                            }
+
+                            if (overlayImage != null) {
+                                drawImage(
+                                    image = overlayImage,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(overlayImage.width, overlayImage.height),
+                                    dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                    dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                    colorFilter = filter,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            } else if (useMask && maskImage != null) {
+                                drawIntoCanvas { canvas ->
+                                    canvas.saveLayer(full, Paint())
+                                    drawRadialKey()
+                                    drawImage(
+                                        image = maskImage,
+                                        srcOffset = IntOffset.Zero,
+                                        srcSize = IntSize(maskImage.width, maskImage.height),
+                                        dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                        dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                        blendMode = BlendMode.DstIn,
+                                        filterQuality = FilterQuality.Medium
+                                    )
+                                    canvas.restore()
+                                }
+                            } else {
+                                drawRadialKey()
+                            }
+
+                            if (lightEditable) {
+                                val reticle = Offset(lx, ly)
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    radius = 13.dp.toPx(),
+                                    center = reticle,
+                                    style = Stroke(1.2.dp.toPx())
+                                )
+                                drawLine(
+                                    Color.White.copy(alpha = 0.55f),
+                                    Offset(reticle.x - 18.dp.toPx(), reticle.y),
+                                    Offset(reticle.x + 18.dp.toPx(), reticle.y),
+                                    1.dp.toPx()
+                                )
+                                drawLine(
+                                    Color.White.copy(alpha = 0.55f),
+                                    Offset(reticle.x, reticle.y - 18.dp.toPx()),
+                                    Offset(reticle.x, reticle.y + 18.dp.toPx()),
+                                    1.dp.toPx()
+                                )
+                                drawCircle(Pal.Accent, radius = 2.8.dp.toPx(), center = reticle)
+                            }
+                        }
+
+                        if (bloomImage != null && (bloom > 0.01f || halation > 0.01f || sharpness > 0.01f)) {
+                            if (bloom > 0.01f) {
+                                drawImage(
+                                    image = bloomImage,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(bloomImage.width, bloomImage.height),
+                                    dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                    dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                    alpha = (bloom * 0.35f).coerceIn(0f, 0.35f),
+                                    blendMode = BlendMode.Screen,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            }
+                            if (halation > 0.01f) {
+                                drawImage(
+                                    image = bloomImage,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(bloomImage.width, bloomImage.height),
+                                    dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                    dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                    alpha = (halation * 0.42f).coerceIn(0f, 0.44f),
+                                    colorFilter = halationFilter,
+                                    blendMode = BlendMode.Screen,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            }
+                            if (sharpness > 0.01f) {
+                                drawImage(
+                                    image = bloomImage,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(bloomImage.width, bloomImage.height),
+                                    dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                    dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                    alpha = (sharpness * 0.5f).coerceIn(0f, 0.5f),
+                                    blendMode = BlendMode.Overlay,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            }
+                        }
+                        if (backgroundDim > 0.01f && maskImage != null) {
+                            drawIntoCanvas { canvas ->
+                                canvas.saveLayer(full, Paint())
+                                drawRect(
+                                    color = Color.Black.copy(alpha = backgroundDim * 0.72f),
+                                    topLeft = full.topLeft,
+                                    size = full.size
+                                )
+                                drawImage(
+                                    image = maskImage,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(maskImage.width, maskImage.height),
+                                    dstOffset = IntOffset(full.left.roundToInt(), full.top.roundToInt()),
+                                    dstSize = IntSize(full.width.roundToInt(), full.height.roundToInt()),
+                                    blendMode = BlendMode.DstOut,
+                                    filterQuality = FilterQuality.Medium
+                                )
+                                canvas.restore()
+                            }
+                        }
+                    }
                 }
-            }) {
-            drawImage(
-                image = if (compare) sourceImage else displayImage,
-                srcOffset = IntOffset.Zero,
-                srcSize = IntSize(
-                    if (compare) bitmap.width else display.width,
-                    if (compare) bitmap.height else display.height
-                ),
-                dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                colorFilter = if (compare) null else filter,
-                filterQuality = FilterQuality.Medium
-            )
 
-            if (showMask && !compare && maskImage != null) {
+                if (!asOriginal) {
+                    if (vignette > 0f) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Transparent,
+                                    0.52f to Color.Transparent,
+                                    1f to Color.Black.copy(alpha = 0.72f * vignette)
+                                ),
+                                center = Offset(clip.center.x, clip.center.y),
+                                radius = max(clip.width, clip.height) * 0.74f
+                            ),
+                            topLeft = Offset(clip.left, clip.top),
+                            size = Size(clip.width, clip.height)
+                        )
+                    }
+                    if (grain > 0f) {
+                        drawRect(
+                            brush = ShaderBrush(ImageShader(noise, TileMode.Repeated, TileMode.Repeated)),
+                            topLeft = Offset(clip.left, clip.top),
+                            size = Size(clip.width, clip.height),
+                            alpha = (grain * 0.14f).coerceIn(0f, 0.14f),
+                            blendMode = BlendMode.Overlay
+                        )
+                    }
+                }
+            }
+        }
+
+        if (compare) {
+            renderGrade(viewRect, viewRect, viewRect.center, 0f, 1f, false)
+        } else if (cropEditable) {
+            // Full frame behind the crop box (dimmed) and the exact exported result inside it.
+            clipRect(viewRect.left, viewRect.top, viewRect.right, viewRect.bottom) {
                 drawImage(
-                    image = maskImage,
+                    image = displayImage,
                     srcOffset = IntOffset.Zero,
-                    srcSize = IntSize(maskImage.width, maskImage.height),
-                    dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                    dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                    colorFilter = ColorFilter.tint(Color(1f, 0.45f, 0.15f, 0.55f)),
+                    srcSize = IntSize(displayImage.width, displayImage.height),
+                    dstOffset = IntOffset(viewRect.left.roundToInt(), viewRect.top.roundToInt()),
+                    dstSize = IntSize(viewRect.width.roundToInt(), viewRect.height.roundToInt()),
+                    colorFilter = filter,
+                    alpha = 0.35f,
                     filterQuality = FilterQuality.Medium
                 )
             }
-
-            if (!compare) {
-                val minDim = min(fullRect.width, fullRect.height)
-
-                if (lightOn) {
-                    val lx = fullRect.left + light.x * fullRect.width
-                    val ly = fullRect.top + light.y * fullRect.height
-                    val radius = (light.radius.coerceIn(0.08f, 1.6f) * minDim).coerceAtLeast(1f)
-                    val intensity = ((light.intensity / 100f) * 0.30f).coerceIn(0f, 1f)
-
-                    val shadowX = fullRect.left + (1f - light.x) * fullRect.width
-                    val shadowY = fullRect.top + (1f - light.y) * fullRect.height
-
-                    val drawShadow: DrawScope.() -> Unit = {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = intensity * 0.18f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(shadowX, shadowY),
-                                radius = radius * 1.1f
-                            ),
-                            radius = radius * 1.1f,
-                            center = Offset(shadowX, shadowY),
-                            blendMode = BlendMode.Multiply
-                        )
-                    }
-
-                    val drawRadialKey: DrawScope.() -> Unit = {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(1f, 0.89f, 0.72f, alpha = intensity * 0.34f),
-                                    Color(1f, 0.84f, 0.63f, alpha = intensity * 0.12f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(lx, ly),
-                                radius = radius * 0.85f
-                            ),
-                            radius = radius * 0.85f,
-                            center = Offset(lx, ly),
-                            blendMode = BlendMode.Screen
-                        )
-                    }
-
-                    if (shadowImage != null) {
-                        drawImage(
-                            image = shadowImage,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(shadowImage.width, shadowImage.height),
-                            dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                            dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                            blendMode = BlendMode.Multiply,
-                            filterQuality = FilterQuality.Medium
-                        )
-                    } else if (useMask && maskImage != null) {
-                        drawIntoCanvas { canvas ->
-                            canvas.saveLayer(fullRect, Paint())
-                            drawShadow()
-                            drawImage(
-                                image = maskImage,
-                                srcOffset = IntOffset.Zero,
-                                srcSize = IntSize(maskImage.width, maskImage.height),
-                                dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                                dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                                blendMode = BlendMode.DstIn,
-                                filterQuality = FilterQuality.Medium
-                            )
-                            canvas.restore()
-                        }
-                    } else {
-                        drawShadow()
-                    }
-
-                    if (overlayImage != null) {
-                        drawImage(
-                            image = overlayImage,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(overlayImage.width, overlayImage.height),
-                            dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                            dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                            colorFilter = filter,
-                            filterQuality = FilterQuality.Medium
-                        )
-                    } else if (useMask && maskImage != null) {
-                        drawIntoCanvas { canvas ->
-                            canvas.saveLayer(fullRect, Paint())
-                            drawRadialKey()
-                            drawImage(
-                                image = maskImage,
-                                srcOffset = IntOffset.Zero,
-                                srcSize = IntSize(maskImage.width, maskImage.height),
-                                dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                                dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                                blendMode = BlendMode.DstIn,
-                                filterQuality = FilterQuality.Medium
-                            )
-                            canvas.restore()
-                        }
-                    } else {
-                        drawRadialKey()
-                    }
-
-                    if (lightEditable) {
-                        val reticle = Offset(lx, ly)
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.85f),
-                            radius = 13.dp.toPx(),
-                            center = reticle,
-                            style = Stroke(1.dp.toPx())
-                        )
-                        drawLine(
-                            Color.White.copy(alpha = 0.55f),
-                            Offset(reticle.x - 18.dp.toPx(), reticle.y),
-                            Offset(reticle.x + 18.dp.toPx(), reticle.y),
-                            1.dp.toPx()
-                        )
-                        drawLine(
-                            Color.White.copy(alpha = 0.55f),
-                            Offset(reticle.x, reticle.y - 18.dp.toPx()),
-                            Offset(reticle.x, reticle.y + 18.dp.toPx()),
-                            1.dp.toPx()
-                        )
-                        drawCircle(tokens.accent, radius = 2.5.dp.toPx(), center = reticle)
-                    }
-                }
-
-                if (bloomImage != null && (bloom > 0.01f || halation > 0.01f || sharpness > 0.01f)) {
-                    if (bloom > 0.01f) {
-                        drawImage(
-                            image = bloomImage,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(bloomImage.width, bloomImage.height),
-                            dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                            dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                            alpha = (bloom * 0.35f).coerceIn(0f, 0.35f),
-                            blendMode = BlendMode.Screen,
-                            filterQuality = FilterQuality.Medium
-                        )
-                    }
-                    if (halation > 0.01f) {
-                        drawImage(
-                            image = bloomImage,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(bloomImage.width, bloomImage.height),
-                            dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                            dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                            alpha = (halation * 0.42f).coerceIn(0f, 0.44f),
-                            colorFilter = halationFilter,
-                            blendMode = BlendMode.Screen,
-                            filterQuality = FilterQuality.Medium
-                        )
-                    }
-                    if (sharpness > 0.01f) {
-                        drawImage(
-                            image = bloomImage,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(bloomImage.width, bloomImage.height),
-                            dstOffset = IntOffset(fullRect.left.roundToInt(), fullRect.top.roundToInt()),
-                            dstSize = IntSize(fullRect.width.roundToInt(), fullRect.height.roundToInt()),
-                            alpha = (sharpness * 0.5f).coerceIn(0f, 0.5f),
-                            blendMode = BlendMode.Overlay,
-                            filterQuality = FilterQuality.Medium
-                        )
-                    }
-                }
-            }
-            } // withTransform
-
-            if (!compare) {
-                if (vignette > 0f) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0f to Color.Transparent,
-                                0.52f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.72f * vignette)
-                            ),
-                            center = Offset(viewRect.center.x, viewRect.center.y),
-                            radius = max(viewRect.width, viewRect.height) * 0.74f
-                        ),
-                        topLeft = Offset(viewRect.left, viewRect.top),
-                        size = Size(viewRect.width, viewRect.height)
-                    )
-                }
-
-                if (grain > 0f) {
-                    drawRect(
-                        brush = ShaderBrush(ImageShader(noise, TileMode.Repeated, TileMode.Repeated)),
-                        topLeft = Offset(viewRect.left, viewRect.top),
-                        size = Size(viewRect.width, viewRect.height),
-                        alpha = (grain * 0.14f).coerceIn(0f, 0.14f),
-                        blendMode = BlendMode.Overlay
-                    )
-                }
+            val cropRect = Rect(
+                viewRect.left + crop.left * viewRect.width,
+                viewRect.top + crop.top * viewRect.height,
+                viewRect.left + crop.right * viewRect.width,
+                viewRect.top + crop.bottom * viewRect.height
+            )
+            val fw = cropRect.width / crop.width
+            val fh = cropRect.height / crop.height
+            val fl = cropRect.left - crop.left * fw
+            val ft = cropRect.top - crop.top * fh
+            val fullRect = Rect(fl, ft, fl + fw, ft + fh)
+            val deg = crop.straighten
+            val sZoom = straightenZoom(deg, crop.width * display.width, crop.height * display.height)
+            renderGrade(cropRect, fullRect, cropRect.center, deg, sZoom, true)
+        } else {
+            val fullRect = if (showCroppedViewport) {
+                val fw = viewRect.width / crop.width
+                val fh = viewRect.height / crop.height
+                val fl = viewRect.left - crop.left * fw
+                val ft = viewRect.top - crop.top * fh
+                Rect(fl, ft, fl + fw, ft + fh)
+            } else viewRect
+            val deg = crop.straighten
+            val sZoom = if (abs(deg) > 0.05f) straightenZoom(deg, effW, effH) else 1f
+            renderGrade(viewRect, fullRect, viewRect.center, deg, sZoom, true)
+            if (compareSplit) {
+                val splitX = viewRect.left + viewRect.width * splitFraction.coerceIn(0.05f, 0.95f)
+                val leftClip = Rect(viewRect.left, viewRect.top, splitX, viewRect.bottom)
+                renderGrade(leftClip, fullRect, viewRect.center, deg, sZoom, true, asOriginal = true)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.9f),
+                    start = Offset(splitX, viewRect.top),
+                    end = Offset(splitX, viewRect.bottom),
+                    strokeWidth = 2.dp.toPx()
+                )
+                drawCircle(Color.Black.copy(alpha = 0.55f), radius = 16.dp.toPx(), center = Offset(splitX, viewRect.center.y))
+                drawCircle(Pal.Accent, radius = 12.dp.toPx(), center = Offset(splitX, viewRect.center.y))
+                drawLine(Color.White, Offset(splitX - 4.dp.toPx(), viewRect.center.y), Offset(splitX + 4.dp.toPx(), viewRect.center.y), 1.5.dp.toPx())
             }
         }
 
-        if (squarePic && !compare) {
+        if (squarePic && !compare && !cropEditable) {
             drawRect(
-                color = Color.White.copy(alpha = 0.42f),
+                color = Color.White.copy(alpha = 0.22f),
                 topLeft = sqRect.topLeft,
                 size = sqRect.size,
-                style = Stroke(1.5f)
+                style = Stroke(1.2f)
             )
         }
 
-        // Interactive Crop Overlay when in the CROP tab
         if (cropEditable && !compare) {
             val cropRect = Rect(
                 viewRect.left + crop.left * viewRect.width,
@@ -823,7 +862,7 @@ fun EditorCanvas(
                 viewRect.left + crop.right * viewRect.width,
                 viewRect.top + crop.bottom * viewRect.height
             )
-            val dim = Color.Black.copy(alpha = 0.62f)
+            val dim = Color.Black.copy(alpha = 0.58f)
             if (cropRect.top > viewRect.top) {
                 drawRect(dim, Offset(viewRect.left, viewRect.top), Size(viewRect.width, cropRect.top - viewRect.top))
             }
@@ -837,62 +876,33 @@ fun EditorCanvas(
                 drawRect(dim, Offset(cropRect.right, cropRect.top), Size(viewRect.right - cropRect.right, cropRect.height))
             }
 
-            // Rule-of-thirds grid
-            val gridColor = Color.White.copy(alpha = 0.48f)
+            val gridColor = Color.White.copy(alpha = 0.38f)
             val gridStroke = 1.dp.toPx()
-            drawLine(
-                gridColor,
-                cropRect.topLeft + Offset(cropRect.width / 3f, 0f),
-                cropRect.topLeft + Offset(cropRect.width / 3f, cropRect.height),
-                gridStroke
-            )
-            drawLine(
-                gridColor,
-                cropRect.topLeft + Offset(cropRect.width * 2f / 3f, 0f),
-                cropRect.topLeft + Offset(cropRect.width * 2f / 3f, cropRect.height),
-                gridStroke
-            )
-            drawLine(
-                gridColor,
-                cropRect.topLeft + Offset(0f, cropRect.height / 3f),
-                cropRect.topLeft + Offset(cropRect.width, cropRect.height / 3f),
-                gridStroke
-            )
-            drawLine(
-                gridColor,
-                cropRect.topLeft + Offset(0f, cropRect.height * 2f / 3f),
-                cropRect.topLeft + Offset(cropRect.width, cropRect.height * 2f / 3f),
-                gridStroke
-            )
+            drawLine(gridColor, cropRect.topLeft + Offset(cropRect.width / 3f, 0f), cropRect.topLeft + Offset(cropRect.width / 3f, cropRect.height), gridStroke)
+            drawLine(gridColor, cropRect.topLeft + Offset(cropRect.width * 2f / 3f, 0f), cropRect.topLeft + Offset(cropRect.width * 2f / 3f, cropRect.height), gridStroke)
+            drawLine(gridColor, cropRect.topLeft + Offset(0f, cropRect.height / 3f), cropRect.topLeft + Offset(cropRect.width, cropRect.height / 3f), gridStroke)
+            drawLine(gridColor, cropRect.topLeft + Offset(0f, cropRect.height * 2f / 3f), cropRect.topLeft + Offset(cropRect.width, cropRect.height * 2f / 3f), gridStroke)
 
-            // Outer border
             drawRect(
-                color = Color.White.copy(alpha = 0.92f),
+                color = Color.White.copy(alpha = 0.9f),
                 topLeft = cropRect.topLeft,
                 size = cropRect.size,
-                style = Stroke(1.5.dp.toPx())
+                style = Stroke(1.2.dp.toPx())
             )
 
-            // Corner L-handles & edge midpoint handles
             val arm = min(20.dp.toPx(), min(cropRect.width, cropRect.height) * 0.28f)
             val edgeBar = min(16.dp.toPx(), min(cropRect.width, cropRect.height) * 0.22f)
             val handleStroke = 3.5.dp.toPx()
-            val handleColor = tokens.accent
-
-            // Top-Left
+            val handleColor = Pal.Accent
             drawLine(handleColor, cropRect.topLeft, cropRect.topLeft + Offset(arm, 0f), handleStroke, StrokeCap.Round)
             drawLine(handleColor, cropRect.topLeft, cropRect.topLeft + Offset(0f, arm), handleStroke, StrokeCap.Round)
-            // Top-Right
             drawLine(handleColor, cropRect.topRight, cropRect.topRight + Offset(-arm, 0f), handleStroke, StrokeCap.Round)
             drawLine(handleColor, cropRect.topRight, cropRect.topRight + Offset(0f, arm), handleStroke, StrokeCap.Round)
-            // Bottom-Left
             drawLine(handleColor, cropRect.bottomLeft, cropRect.bottomLeft + Offset(arm, 0f), handleStroke, StrokeCap.Round)
             drawLine(handleColor, cropRect.bottomLeft, cropRect.bottomLeft + Offset(0f, -arm), handleStroke, StrokeCap.Round)
-            // Bottom-Right
             drawLine(handleColor, cropRect.bottomRight, cropRect.bottomRight + Offset(-arm, 0f), handleStroke, StrokeCap.Round)
             drawLine(handleColor, cropRect.bottomRight, cropRect.bottomRight + Offset(0f, -arm), handleStroke, StrokeCap.Round)
 
-            // Edge midpoint bars
             val midX = cropRect.center.x
             val midY = cropRect.center.y
             drawLine(Color.White, Offset(midX - edgeBar / 2f, cropRect.top), Offset(midX + edgeBar / 2f, cropRect.top), handleStroke, StrokeCap.Round)

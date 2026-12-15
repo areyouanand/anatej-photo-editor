@@ -18,3 +18,6 @@ local.properties
 
 # Logs
 *.log
+
+# Signing config (local only)
+keystore.properties

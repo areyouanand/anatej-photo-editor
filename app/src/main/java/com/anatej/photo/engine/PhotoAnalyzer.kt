@@ -43,6 +43,10 @@ object PhotoAnalyzer {
         var skinY = 0.0
         var skinWeight = 0.0
         var skinLumaWeighted = 0.0
+        var skinMinX = w
+        var skinMaxX = 0
+        var skinMinY = h
+        var skinMaxY = 0
 
         var salX = 0.0
         var salY = 0.0
@@ -79,6 +83,10 @@ object PhotoAnalyzer {
                     skinX += (x + 0.5f) * wgt
                     skinY += (y + 0.5f) * wgt
                     skinLumaWeighted += luma * wgt
+                    if (x < skinMinX) skinMinX = x
+                    if (x > skinMaxX) skinMaxX = x
+                    if (y < skinMinY) skinMinY = y
+                    if (y > skinMaxY) skinMaxY = y
                 }
 
                 // Centre-weighted saliency fallback: depth of the frame plus midtone bias.
@@ -108,8 +116,13 @@ object PhotoAnalyzer {
         val subjectY: Float
         val confidence: Float
         if (useSkin) {
-            subjectX = (skinX / skinWeight / w).toFloat().coerceIn(0f, 1f)
-            subjectY = (skinY / skinWeight / h).toFloat().coerceIn(0f, 1f)
+            if (skinCount > 12) {
+                subjectX = ((skinMinX + skinMaxX) * 0.5f / w).toFloat().coerceIn(0f, 1f)
+                subjectY = ((skinMinY + (skinMaxY - skinMinY) * 0.45f) / h).toFloat().coerceIn(0f, 1f)
+            } else {
+                subjectX = (skinX / skinWeight / w).toFloat().coerceIn(0f, 1f)
+                subjectY = (skinY / skinWeight / h).toFloat().coerceIn(0f, 1f)
+            }
             // Skin coverage of ~12% of the frame is a strong portrait signal.
             confidence = (skinFraction * 7f).coerceIn(0.25f, 1f)
         } else if (salWeight > 0.0) {

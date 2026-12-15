@@ -500,6 +500,38 @@ object RelightMap {
         return out
     }
 
+    /**
+     * Heavy blurred cover-fill square background for Square Pic preview, matching the
+     * export look. [blurStrength] runs 0.15..1 (higher = larger blur).
+     */
+    fun squareBlurBackground(source: Bitmap, blurStrength: Float, maxDim: Int = 480): Bitmap {
+        val side = maxDim.coerceAtLeast(64)
+        val cover = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(cover)
+        val scale = maxOf(side.toFloat() / source.width, side.toFloat() / source.height)
+        val dw = source.width * scale
+        val dh = source.height * scale
+        val dst = RectF((side - dw) / 2f, (side - dh) / 2f, (side + dw) / 2f, (side + dh) / 2f)
+        canvas.drawBitmap(source, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+        val pixels = IntArray(side * side)
+        cover.getPixels(pixels, 0, side, 0, 0, side, side)
+        val r = FloatArray(side * side) { ((pixels[it] shr 16) and 0xFF).toFloat() }
+        val g = FloatArray(side * side) { ((pixels[it] shr 8) and 0xFF).toFloat() }
+        val b = FloatArray(side * side) { (pixels[it] and 0xFF).toFloat() }
+        val radius = (6 + blurStrength.coerceIn(0.15f, 1f) * 20f).roundToInt().coerceIn(6, 26)
+        val br = blurR(blurR(r, side, side, radius), side, side, radius)
+        val bg = blurR(blurR(g, side, side, radius), side, side, radius)
+        val bb = blurR(blurR(b, side, side, radius), side, side, radius)
+        val out = IntArray(side * side) {
+            (0xFF shl 24) or
+                (br[it].roundToInt().coerceIn(0, 255) shl 16) or
+                (bg[it].roundToInt().coerceIn(0, 255) shl 8) or
+                bb[it].roundToInt().coerceIn(0, 255)
+        }
+        cover.recycle()
+        return Bitmap.createBitmap(out, side, side, Bitmap.Config.ARGB_8888)
+    }
+
     private fun blur5(source: FloatArray, w: Int, h: Int): FloatArray {
         val out = FloatArray(w * h)
         for (y in 0 until h) {

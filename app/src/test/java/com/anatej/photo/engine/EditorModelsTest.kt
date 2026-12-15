@@ -2,6 +2,8 @@ package com.anatej.photo.engine
 
 import com.anatej.photo.model.Adjustments
 import com.anatej.photo.model.CropRect
+import com.anatej.photo.model.HslSettings
+import com.anatej.photo.model.ToneCurve
 import com.anatej.photo.model.LookSeries
 import com.anatej.photo.model.Looks
 import com.anatej.photo.model.SquareBgStyle
@@ -113,5 +115,39 @@ class EditorModelsTest {
         assertEquals(0.25f, out[0], 0.0001f)
         assertEquals(0.5f, out[1], 0.0001f)
         assertEquals(0.75f, out[2], 0.0001f)
+    }
+
+    @Test
+    fun toneCurveSamplesIdentityAndCustomPoints() {
+        assertTrue(ToneCurve.Identity.isIdentity)
+        assertEquals(0.5f, ToneCurve.Identity.evaluate(0.5f), 0.0001f)
+        assertEquals(0.25f, ToneCurve.Identity.evaluate(0.25f), 0.0001f)
+        val lifted = ToneCurve(listOf(0f, 0.4f, 0.75f, 0.9f, 1f))
+        assertFalse(lifted.isIdentity)
+        assertTrue(lifted.evaluate(0.5f) > 0.5f)
+        assertTrue(lifted.evaluate(1f) <= 1f)
+        assertEquals(0.75f, lifted.withPoint(4, 0.75f).points[4], 0.0001f)
+    }
+
+    @Test
+    fun hslSettingsTrackPerBandChanges() {
+        val base = HslSettings()
+        assertTrue(base.isIdentity)
+        val edited = base.withHue(0, 0.5f).withSaturation(2, -0.3f).withLuminance(5, 0.2f)
+        assertFalse(edited.isIdentity)
+        assertEquals(0.5f, edited.hue[0], 0.0001f)
+        assertEquals(-0.3f, edited.saturation[2], 0.0001f)
+        assertEquals(0.2f, edited.luminance[5], 0.0001f)
+        assertTrue(edited.withHue(0, 0f).withSaturation(2, 0f).withLuminance(5, 0f).isIdentity)
+    }
+
+    @Test
+    fun tintAndRetouchBreakNeutralAndTintMovesMatrix() {
+        assertFalse(Adjustments(tint = 0.3f).isNeutral)
+        assertFalse(Adjustments(skinSmooth = 0.2f).isNeutral)
+        assertFalse(Adjustments(backgroundDim = 0.2f).isNeutral)
+        val magenta = PhotoRenderer.previewMatrix(Adjustments(tint = 0.5f), Looks.Original, 1f)
+        val neutral = PhotoRenderer.previewMatrix(Adjustments.Neutral, Looks.Original, 1f)
+        assertTrue(magenta[6] < neutral[6])
     }
 }

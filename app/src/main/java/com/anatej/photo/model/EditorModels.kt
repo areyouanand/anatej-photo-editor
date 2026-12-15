@@ -24,14 +24,18 @@ data class Adjustments(
     val bloom: Float = 0f,          // 0..1 soft highlight glow
     val halation: Float = 0f,       // 0..1 red-orange film halation on highlights
     val shadowTint: Float = 0f,     // -1 (teal/cyan shadows) .. +1 (warm amber shadows)
-    val highlightTint: Float = 0f   // -1 (cool blue/magenta highlights) .. +1 (warm gold highlights)
+    val highlightTint: Float = 0f,  // -1 (cool blue/magenta highlights) .. +1 (warm gold highlights)
+    val tint: Float = 0f,           // -1 (green) .. +1 (magenta)
+    val skinSmooth: Float = 0f,     // 0..1 subject skin softening
+    val backgroundDim: Float = 0f   // 0..1 selectively darken the background
 ) {
     val isNeutral: Boolean
         get() = exposure == 0f && contrast == 0f && highlights == 0f && shadows == 0f &&
             whites == 0f && blacks == 0f && saturation == 0f &&
             warmth == 0f && fade == 0f && vignette == 0f && grain == 0f &&
             sharpness == 0f && bloom == 0f && halation == 0f &&
-            shadowTint == 0f && highlightTint == 0f
+            shadowTint == 0f && highlightTint == 0f && tint == 0f &&
+            skinSmooth == 0f && backgroundDim == 0f
 
     companion object {
         val Neutral = Adjustments()
@@ -86,6 +90,74 @@ data class CropRect(
     }
 }
 
+/** Five-point luminance curve with fixed x positions 0, .25, .5, .75, 1. */
+data class ToneCurve(val points: List<Float> = Identity.points) {
+    fun evaluate(x: Float): Float {
+        val t = x.coerceIn(0f, 1f) * 4f
+        val i = t.toInt().coerceIn(0, 3)
+        val f = t - i
+        return (points[i] + (points[i + 1] - points[i]) * f).coerceIn(0f, 1f)
+    }
+
+    fun withPoint(index: Int, y: Float): ToneCurve {
+        if (index !in points.indices) return this
+        val next = points.toMutableList()
+        next[index] = y.coerceIn(0f, 1f)
+        return ToneCurve(next)
+    }
+
+    val isIdentity: Boolean get() = points.indices.all { kotlin.math.abs(points[it] - Identity.points[it]) < 0.01f }
+
+    companion object {
+        val Identity = ToneCurve(listOf(0f, 0.25f, 0.5f, 0.75f, 1f))
+    }
+}
+
+/** Per-band HSL adjustments. Bands are red, orange, yellow, green, aqua, blue, purple, magenta. */
+data class HslSettings(
+    val hue: List<Float> = List(8) { 0f },
+    val saturation: List<Float> = List(8) { 0f },
+    val luminance: List<Float> = List(8) { 0f }
+) {
+    val isIdentity: Boolean
+        get() = hue.all { kotlin.math.abs(it) < 0.01f } &&
+            saturation.all { kotlin.math.abs(it) < 0.01f } &&
+            luminance.all { kotlin.math.abs(it) < 0.01f }
+
+    fun withHue(index: Int, value: Float): HslSettings {
+        val next = hue.toMutableList()
+        if (index in next.indices) next[index] = value.coerceIn(-1f, 1f)
+        return copy(hue = next)
+    }
+
+    fun withSaturation(index: Int, value: Float): HslSettings {
+        val next = saturation.toMutableList()
+        if (index in next.indices) next[index] = value.coerceIn(-1f, 1f)
+        return copy(saturation = next)
+    }
+
+    fun withLuminance(index: Int, value: Float): HslSettings {
+        val next = luminance.toMutableList()
+        if (index in next.indices) next[index] = value.coerceIn(-1f, 1f)
+        return copy(luminance = next)
+    }
+
+    companion object {
+        val BandLabels = listOf("Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta")
+    }
+}
+
+data class CustomPreset(
+    val id: String,
+    val name: String,
+    val adjustments: Adjustments = Adjustments.Neutral,
+    val lookId: String = Looks.Original.id,
+    val lookStrength: Float = 1f,
+    val light: PortraitLight = PortraitLight(),
+    val curve: ToneCurve = ToneCurve.Identity,
+    val hsl: HslSettings = HslSettings()
+)
+
 enum class SquareBgStyle(val label: String) {
     Blur("BLUR"),
     Black("BLACK"),
@@ -104,7 +176,7 @@ enum class LookSeries(val label: String, val ticker: String) {
     Fujifilm("Fujifilm", "FUJI"),
     Kodak("Kodak", "FILM"),
     Basic("Basic", "CORE"),
-    Nikon("Nikon & Leica", "OPTIC"),
+    Nikon("Nikon / Leica", "OPTIC"),
     Hasselblad("Hasselblad", "HNCS"),
     Lut("3D LUT", "CUBE")
 }
@@ -314,8 +386,19 @@ data class EditorUiState(
     val autoRescueStrength: Float = 1f,
     val crop: CropRect = CropRect.Full,
     val squarePic: Boolean = false,
+    val isTransformed: Boolean = false,
     val squareBlur: Float = 0.75f,
     val squareBgStyle: SquareBgStyle = SquareBgStyle.Blur,
+    val squareBg: Bitmap? = null,
+    val curve: ToneCurve = ToneCurve.Identity,
+    val hsl: HslSettings = HslSettings(),
+    val customPresets: List<CustomPreset> = emptyList(),
+    val compareSplit: Boolean = false,
+    val splitFraction: Float = 0.5f,
+    val hasSavedSession: Boolean = false,
+    val savedSessionName: String? = null,
+    val unsavedChanges: Boolean = false,
+    val batchProgress: String? = null,
     val maskScanning: Boolean = false,
     val thumbs: Map<String, Bitmap> = emptyMap(),
     val loading: Boolean = false,
@@ -329,5 +412,7 @@ data class EditorUiState(
 ) {
     val isEdited: Boolean
         get() = !adjustments.isNeutral || look.id != Looks.Original.id ||
-            light.enabled || lut != null || crop.isCropped || squarePic
+            light.enabled || lut != null || crop.isCropped || squarePic || isTransformed ||
+            !curve.isIdentity || !hsl.isIdentity
+
 }

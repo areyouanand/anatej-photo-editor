@@ -1,10 +1,13 @@
 package com.anatej.photo.ui.editor
 
 import android.content.Intent
-import androidx.compose.foundation.Image
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +28,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,19 +38,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,45 +60,53 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.asImageBitmap
 import com.anatej.photo.model.Adjustments
 import com.anatej.photo.model.EditorUiState
+import com.anatej.photo.model.HslSettings
+import com.anatej.photo.model.ToneCurve
+import com.anatej.photo.model.LightStyle
 import com.anatej.photo.model.Look
 import com.anatej.photo.model.LookSeries
 import com.anatej.photo.model.Looks
+import com.anatej.photo.model.LutFileEntry
+import com.anatej.photo.model.PortraitLight
+import com.anatej.photo.model.SquareBgStyle
 import com.anatej.photo.ui.components.AnatejBackdrop
 import com.anatej.photo.ui.components.AnatejButton
 import com.anatej.photo.ui.components.AnatejSwitch
-import com.anatej.photo.ui.components.Hairline
 import com.anatej.photo.ui.components.MonoLabel
+import com.anatej.photo.ui.components.PillChip
 import com.anatej.photo.ui.components.ValueSlider
-import com.anatej.photo.ui.theme.DesignMode
-import com.anatej.photo.ui.theme.LocalAnatej
+import com.anatej.photo.ui.theme.Pal
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class EditorTab(val label: String) {
-    Auto("AUTO"),
-    Light("LIGHT"),
-    Adjust("ADJUST"),
-    Looks("LOOKS"),
-    Crop("CROP"),
-    SquarePic("SQUARE")
+private enum class EditorTab(val label: String, val glyph: String) {
+    Auto("Auto", "A"),
+    Light("Light", "L"),
+    Adjust("Adjust", "◐"),
+    Looks("Looks", "◈"),
+    Crop("Crop", "⌗"),
+    Square("Square", "▢")
 }
 
 @Composable
@@ -100,7 +116,6 @@ fun EditorScreen(
     onBack: () -> Unit,
     onOpenPhoto: () -> Unit
 ) {
-    val tokens = LocalAnatej.current
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val tabs = EditorTab.entries
     val selectedTab = tabs[tabIndex.coerceIn(0, tabs.lastIndex)]
@@ -110,6 +125,36 @@ fun EditorScreen(
     val context = LocalContext.current
     val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) viewModel.importLuts(uris)
+    }
+    var showExitDialog by rememberSaveable { mutableStateOf(false) }
+    val requestBack: () -> Unit = {
+        if (state.unsavedChanges) showExitDialog = true else onBack()
+    }
+    BackHandler { requestBack() }
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            containerColor = Pal.Surface2,
+            titleContentColor = Pal.Text,
+            textContentColor = Pal.TextDim,
+            title = { Text("Discard changes?") },
+            text = {
+                Text(
+                    "You have unsaved edits. If you leave now, they will be discarded.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExitDialog = false
+                    viewModel.discardSession()
+                    onBack()
+                }) { Text("Discard", color = Pal.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitDialog = false }) { Text("Keep editing", color = Pal.Accent) }
+            }
+        )
     }
 
     LaunchedEffect(state.message) {
@@ -130,7 +175,7 @@ fun EditorScreen(
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 EditorTopBar(
                     state = state,
-                    onBack = onBack,
+                    onBack = requestBack,
                     onUndo = viewModel::undo,
                     onRedo = viewModel::redo,
                     onShare = {
@@ -141,60 +186,73 @@ fun EditorScreen(
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             runCatching {
-                                context.startActivity(Intent.createChooser(send, "Share photograph"))
+                                context.startActivity(Intent.createChooser(send, "Share photo"))
                             }
                         }
                     },
                     onExport = viewModel::export
                 )
-
-                PreviewArea(
-                    state = state,
-                    viewModel = viewModel,
-                    lightEditable = selectedTab == EditorTab.Light && gestureIsLight,
-                    cropEditable = selectedTab == EditorTab.Crop,
-                    showMask = showMask,
-                    onShowMaskChange = { showMask = it },
-                    onInteractionMode = { gestureIsLight = it },
-                    onOpenPhoto = onOpenPhoto,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                )
-
-                AnalysisRibbon(state)
-
-                ToolTabs(
-                    selectedIndex = tabIndex,
-                    tabs = tabs,
-                    onSelect = { tabIndex = it }
-                )
-
-                PanelContainer {
-                    when (selectedTab) {
-                        EditorTab.Auto -> AutoPanel(state, viewModel)
-                        EditorTab.Light -> LightPanel(
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    val wide = maxWidth >= 700.dp
+                    val previewBlock: @Composable (Modifier) -> Unit = { areaModifier ->
+                        PreviewArea(
                             state = state,
                             viewModel = viewModel,
+                            lightEditable = selectedTab == EditorTab.Light && gestureIsLight,
+                            cropEditable = selectedTab == EditorTab.Crop,
                             showMask = showMask,
-                            onShowMaskChange = { showMask = it },
-                            gestureIsLight = gestureIsLight,
-                            onInteractionMode = { gestureIsLight = it }
+                            onOpenPhoto = onOpenPhoto,
+                            modifier = areaModifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
                         )
-                        EditorTab.Adjust -> AdjustPanel(state, viewModel)
-                        EditorTab.Crop -> CropPanel(state = state, viewModel = viewModel)
-                        EditorTab.SquarePic -> SquarePicPanel(state = state, viewModel = viewModel)
-                        EditorTab.Looks -> LooksPanel(
-                            state = state,
-                            viewModel = viewModel,
-                            onImportLut = { lutPicker.launch(arrayOf("*/*")) }
+                        StatusLine(state)
+                        ToolRail(
+                            selectedIndex = tabIndex,
+                            tabs = tabs,
+                            onSelect = { tabIndex = it }
                         )
+                    }
+                    val panelBlock: @Composable (Modifier, RoundedCornerShape) -> Unit = { mod, shape ->
+                        PanelContainer(modifier = mod, shape = shape) {
+                            when (selectedTab) {
+                                EditorTab.Auto -> AutoPanel(state, viewModel)
+                                EditorTab.Light -> LightPanel(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    showMask = showMask,
+                                    onShowMaskChange = { showMask = it },
+                                    gestureIsLight = gestureIsLight,
+                                    onInteractionMode = { gestureIsLight = it }
+                                )
+                                EditorTab.Adjust -> AdjustPanel(state, viewModel)
+                                EditorTab.Crop -> CropPanel(state, viewModel)
+                                EditorTab.Square -> SquarePanel(state, viewModel)
+                                EditorTab.Looks -> LooksPanel(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    onImportLut = { lutPicker.launch(arrayOf("*/*")) }
+                                )
+                            }
+                        }
+                    }
+                    if (wide) {
+                        Row(Modifier.fillMaxSize()) {
+                            Column(Modifier.weight(1f).fillMaxSize()) { previewBlock(Modifier.weight(1f)) }
+                            panelBlock(
+                                Modifier.width(430.dp).fillMaxSize().padding(start = 4.dp),
+                                RoundedCornerShape(22.dp)
+                            )
+                        }
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            previewBlock(Modifier.weight(1f))
+                            panelBlock(Modifier, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                        }
                     }
                 }
             }
         }
-
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier
@@ -213,81 +271,55 @@ private fun EditorTopBar(
     onShare: () -> Unit,
     onExport: () -> Unit
 ) {
-    val t = LocalAnatej.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = t.text
-            )
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Pal.Text)
         }
         Column(Modifier.weight(1f).padding(start = 2.dp)) {
             Text(
-                text = "ANATEJ",
-                style = MaterialTheme.typography.labelSmall,
-                color = t.accent,
-                letterSpacing = 3.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Text(
                 text = state.photoName,
-                style = MaterialTheme.typography.bodySmall,
-                color = t.textDim,
+                style = MaterialTheme.typography.titleMedium,
+                color = Pal.Text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            MonoLabel(
+                text = when {
+                    state.saving -> "SAVING…"
+                    state.sharing -> "PREPARING SHARE…"
+                    state.isEdited -> "EDITED · ON DEVICE"
+                    else -> "ORIGINAL · ON DEVICE"
+                },
+                color = if (state.isEdited) Pal.Accent else Pal.TextDim
+            )
         }
-        GlyphButton(
-            glyph = "↶",
-            description = "Undo",
-            enabled = state.canUndo,
-            onClick = onUndo
-        )
-        GlyphButton(
-            glyph = "↷",
-            description = "Redo",
-            enabled = state.canRedo,
-            onClick = onRedo
-        )
-        GlyphButton(
-            glyph = "↗",
-            description = "Share",
-            enabled = !state.sharing && !state.saving && state.source != null,
-            onClick = onShare
-        )
+        GlyphButton("↶", "Undo", state.canUndo && !state.loading, onUndo)
+        GlyphButton("↷", "Redo", state.canRedo && !state.loading, onRedo)
+        GlyphButton("↗", "Share", !state.sharing && !state.saving && state.source != null, onShare)
         Spacer(Modifier.width(4.dp))
         AnatejButton(
-            text = if (state.saving) "SAVING" else "SAVE",
+            text = if (state.saving) "…" else "Save",
             onClick = onExport,
-            enabled = !state.saving && !state.sharing && state.source != null
+            enabled = !state.saving && !state.sharing && state.source != null,
+            compact = true
         )
     }
 }
 
 @Composable
-private fun GlyphButton(
-    glyph: String,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val t = LocalAnatej.current
+private fun GlyphButton(glyph: String, description: String, enabled: Boolean, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier
-            .size(36.dp)
-            .semantics { contentDescription = description }
+        modifier = Modifier.size(38.dp).semantics { contentDescription = description }
     ) {
         Text(
             text = glyph,
-            style = MaterialTheme.typography.titleMedium,
-            color = if (enabled) t.text else t.textDim.copy(alpha = 0.28f),
-            fontFamily = FontFamily.Serif
+            style = MaterialTheme.typography.titleLarge,
+            color = if (enabled) Pal.Text else Pal.TextDim.copy(alpha = 0.28f)
         )
     }
 }
@@ -299,25 +331,19 @@ private fun PreviewArea(
     lightEditable: Boolean,
     cropEditable: Boolean,
     showMask: Boolean,
-    onShowMaskChange: (Boolean) -> Unit,
-    onInteractionMode: (Boolean) -> Unit,
     onOpenPhoto: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(if (cropEditable) 4.dp else t.cardCorner)
+    val shape = RoundedCornerShape(if (cropEditable) 6.dp else 18.dp)
     var zoom by remember(state.source) { mutableFloatStateOf(1f) }
     var pan by remember(state.source) { mutableStateOf(Offset.Zero) }
     var holdCompare by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val source = state.source
-    BoxWithConstraints(
-        modifier = modifier,
-        contentAlignment = Alignment.Center
-    ) {
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
         val frameModifier = if (source != null && source.width > 0 && source.height > 0 && maxWidth > 0.dp && maxHeight > 0.dp) {
             val targetAspect = when {
-                state.squarePic && !(state.compare || holdCompare) -> 1f
+                state.squarePic && !cropEditable && !(state.compare || holdCompare) -> 1f
                 !cropEditable && state.crop.isCropped && !(state.compare || holdCompare) ->
                     ((state.crop.width * source.width) / (state.crop.height * source.height)).coerceIn(0.25f, 4f)
                 else -> (source.width.toFloat() / source.height.toFloat()).coerceIn(0.25f, 4f)
@@ -326,280 +352,281 @@ private fun PreviewArea(
             val (frameW, frameH) = if (targetAspect >= containerAspect) {
                 maxWidth to (maxWidth / targetAspect).coerceIn(140.dp, maxHeight)
             } else {
-                (maxHeight * targetAspect).coerceIn(160.dp, maxWidth) to maxHeight
+                (maxHeight * targetAspect).coerceIn(140.dp, maxWidth) to maxHeight
             }
             Modifier
                 .size(frameW, frameH)
-                .border(1.dp, t.line, shape)
+                .border(1.dp, Pal.Line, shape)
                 .clip(shape)
                 .background(Color.Black)
         } else {
             Modifier
                 .fillMaxSize()
-                .border(1.dp, t.line, shape)
+                .border(1.dp, Pal.Line, shape)
                 .clip(shape)
                 .background(Color.Black)
         }
 
         Box(modifier = frameModifier) {
-        if (source != null) {
-            EditorCanvas(
-                bitmap = source,
-                adjustments = state.adjustments,
-                look = state.look,
-                lookStrength = state.lookStrength,
-                light = state.light,
-                lutPreview = state.lutPreview,
-                subjectMask = state.subjectMask,
-                relightOverlay = state.relightOverlay,
-                relightShadow = state.relightShadow,
-                bloomOverlay = state.bloomOverlay,
-                compare = state.compare || holdCompare,
-                lightEditable = lightEditable,
-                cropEditable = cropEditable,
-                crop = state.crop,
-                onCropChange = viewModel::updateCrop,
-                squarePic = state.squarePic,
-                squareBlur = state.squareBlur,
-                squareBgStyle = state.squareBgStyle,
-                showMask = showMask,
-                zoom = zoom,
-                pan = pan,
-                onTransform = { newZoom, newPan ->
-                    zoom = newZoom
-                    pan = newPan
-                },
-                onCompareHold = { active ->
-                    holdCompare = active
-                    if (active) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                },
-                onLightPosition = { x, y ->
-                    viewModel.updateLight("light-position") { it.copy(x = x, y = y) }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (cropEditable) Modifier.padding(14.dp) else Modifier)
-            )
-
-            if (!cropEditable) {
-            PreviewChip(
-                text = if (state.compare || holdCompare) "ORIGINAL" else "LIVE GRADE",
-                active = !(state.compare || holdCompare),
-                onClick = { viewModel.setCompare(!state.compare) },
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-            )
-
-            if (state.light.enabled) {
-                PreviewChip(
-                    text = if (lightEditable) "DRAG LIGHT" else "LIGHT ON",
-                    active = true,
-                    onClick = { viewModel.setLightEnabled(false) },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+            if (source != null) {
+                EditorCanvas(
+                    bitmap = source,
+                    adjustments = state.adjustments,
+                    look = state.look,
+                    lookStrength = state.lookStrength,
+                    light = state.light,
+                    lutPreview = state.lutPreview,
+                    lut = state.lut,
+                    lutStrength = state.lutStrength,
+                    subjectMask = state.subjectMask,
+                    relightOverlay = state.relightOverlay,
+                    relightShadow = state.relightShadow,
+                    bloomOverlay = state.bloomOverlay,
+                    compare = state.compare || holdCompare,
+                    compareSplit = state.compareSplit && !holdCompare,
+                    splitFraction = state.splitFraction,
+                    onSplitChange = viewModel::setSplitFraction,
+                    lightEditable = lightEditable,
+                    cropEditable = cropEditable,
+                    crop = state.crop,
+                    onCropChange = viewModel::updateCrop,
+                    squarePic = state.squarePic,
+                    squareBgStyle = state.squareBgStyle,
+                    squareBg = state.squareBg,
+                    showMask = showMask,
+                    zoom = zoom,
+                    pan = pan,
+                    onTransform = { newZoom, newPan ->
+                        zoom = newZoom
+                        pan = newPan
+                    },
+                    onCompareHold = { active ->
+                        holdCompare = active
+                        if (active) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                    onLightPosition = { x, y ->
+                        viewModel.updateLight("light-position") { it.copy(x = x, y = y) }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (cropEditable) Modifier.padding(12.dp) else Modifier)
                 )
-            }
 
-            val badge = when {
-                state.squarePic -> "SQUARE PIC · ${state.squareBgStyle.label}"
-                state.crop.isCropped -> {
-                    val cw = (state.crop.width * source.width).roundToInt()
-                    val ch = (state.crop.height * source.height).roundToInt()
-                    "CROP · $cw × $ch"
+                if (!cropEditable) {
+                    PreviewChip(
+                        text = when {
+                            state.compare || holdCompare -> "ORIGINAL"
+                            state.compareSplit -> "SPLIT · DRAG DIVIDER"
+                            else -> "COMPARE"
+                        },
+                        active = !(state.compare || state.compareSplit || holdCompare),
+                        onClick = viewModel::cycleCompare,
+                        modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                    )
+                    if (state.light.enabled) {
+                        PreviewChip(
+                            text = if (lightEditable) "DRAG LIGHT" else "LIGHT ON",
+                            active = true,
+                            onClick = { viewModel.setLightEnabled(false) },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+                        )
+                    }
+                    val badge = when {
+                        state.squarePic -> "SQUARE · ${state.squareBgStyle.label}"
+                        state.crop.isCropped -> {
+                            val cw = (state.crop.width * source.width).roundToInt()
+                            val ch = (state.crop.height * source.height).roundToInt()
+                            "${cw} × ${ch}"
+                        }
+                        state.lut != null -> "${state.lutName ?: "LUT"} · ${(state.lutStrength * 100).roundToInt()}%"
+                        state.look.id != Looks.Original.id -> "${state.look.name} · ${(state.lookStrength * 100).roundToInt()}%"
+                        else -> "${source.width} × ${source.height}"
+                    }
+                    PreviewChip(
+                        text = badge,
+                        active = state.squarePic || state.crop.isCropped || state.lut != null || state.look.id != Looks.Original.id,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
+                    )
+                    ZoomControls(
+                        zoom = zoom,
+                        onZoomOut = {
+                            zoom = (zoom / 1.5f).coerceAtLeast(1f)
+                            if (zoom <= 1.001f) pan = Offset.Zero
+                        },
+                        onZoomIn = { zoom = (zoom * 1.5f).coerceAtMost(6f) },
+                        onReset = { zoom = 1f; pan = Offset.Zero },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
+                    )
                 }
-                state.lut != null -> "${state.lutName ?: "LUT"} · ${(state.lutStrength * 100).roundToInt()}%"
-                state.look.id != Looks.Original.id -> "${state.look.name} · ${(state.lookStrength * 100).roundToInt()}%"
-                else -> "${source.width} × ${source.height}"
+            } else if (state.loading) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(color = Pal.Accent, strokeWidth = 2.dp, modifier = Modifier.size(32.dp))
+                    Spacer(Modifier.height(14.dp))
+                    MonoLabel("READING PHOTO", Pal.TextDim)
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    MonoLabel("NO PHOTO YET", Pal.Accent)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Open a photo\nto start editing.",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Pal.Text,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    AnatejButton(text = "Choose photo", onClick = onOpenPhoto)
+                }
             }
-            PreviewChip(
-                text = badge,
-                active = state.squarePic || state.crop.isCropped || state.lut != null || state.look.id != Looks.Original.id,
-                modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
-            )
-
-            ZoomControls(
-                zoom = zoom,
-                onZoomOut = {
-                    zoom = (zoom / 1.5f).coerceAtLeast(1f)
-                    if (zoom <= 1.001f) pan = Offset.Zero
-                },
-                onZoomIn = {
-                    zoom = (zoom * 1.5f).coerceAtMost(6f)
-                },
-                onReset = {
-                    zoom = 1f
-                    pan = Offset.Zero
-                },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
-            )
-            }
-        } else if (state.loading) {
-            LoadingPreview()
-        } else {
-            EmptyPreview(onOpenPhoto)
-        }
         }
     }
 }
 
 @Composable
-private fun LoadingPreview() {
-    val t = LocalAnatej.current
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+private fun PreviewChip(
+    text: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    val shape = RoundedCornerShape(100)
+    val base = modifier
+        .clip(shape)
+        .background(Color.Black.copy(alpha = 0.55f))
+        .border(1.dp, if (active) Pal.Accent.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.18f), shape)
+    Box(
+        modifier = (if (onClick != null) base.clickable { onClick() } else base)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
     ) {
-        CircularProgressIndicator(
-            color = t.accent,
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(34.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        MonoLabel("READING FRAME", t.textDim)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Scanning histogram and subject",
-            style = MaterialTheme.typography.bodySmall,
-            color = t.textDim.copy(alpha = 0.7f)
-        )
+        MonoLabel(text, if (active) Pal.Accent else Color.White.copy(alpha = 0.82f))
     }
 }
 
 @Composable
-private fun EmptyPreview(onOpenPhoto: () -> Unit) {
-    val t = LocalAnatej.current
+private fun ZoomControls(
+    zoom: Float,
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        modifier = modifier
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+            .padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        MonoLabel("NO FRAME LOADED", t.accent)
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = "Open a photograph\nto begin.",
-            style = MaterialTheme.typography.headlineMedium,
-            color = t.text
-        )
-        Spacer(Modifier.height(20.dp))
-        AnatejButton(text = "Open photo", onClick = onOpenPhoto)
+        Box(
+            Modifier.size(34.dp).clickable { onZoomOut() },
+            contentAlignment = Alignment.Center
+        ) { Text("−", color = Color.White, style = MaterialTheme.typography.titleMedium) }
+        Box(
+            Modifier.size(width = 40.dp, height = 26.dp).clickable { onReset() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = String.format(Locale.US, "%.1f×", zoom),
+                style = MaterialTheme.typography.labelSmall,
+                color = Pal.Accent,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+        Box(
+            Modifier.size(34.dp).clickable { onZoomIn() },
+            contentAlignment = Alignment.Center
+        ) { Text("+", color = Color.White, style = MaterialTheme.typography.titleMedium) }
     }
 }
 
 @Composable
-private fun AnalysisRibbon(state: EditorUiState) {
-    val t = LocalAnatej.current
+private fun StatusLine(state: EditorUiState) {
     val analysis = state.analysis
-    val accentDot = when {
-        analysis == null -> t.textDim.copy(alpha = 0.5f)
-        analysis.isDark -> t.accent
-        else -> t.good
-    }
-
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(accentDot))
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        analysis == null -> Pal.TextDim.copy(alpha = 0.5f)
+                        analysis.isDark -> Pal.Accent
+                        else -> Pal.Good
+                    }
+                )
+        )
         Spacer(Modifier.width(8.dp))
         Text(
             text = when {
-                analysis != null && analysis.subjectConfidence >= 0.25f -> "${analysis.verdict.uppercase()} · SUBJ"
-                analysis != null -> analysis.verdict.uppercase()
+                analysis != null && analysis.subjectConfidence >= 0.25f -> "${analysis.verdict} · SUBJECT FOUND"
+                analysis != null -> analysis.verdict
                 state.source != null -> "NOT SCANNED"
-                else -> "SCANNING FRAME"
+                state.loading -> "LOADING"
+                else -> "READY"
             },
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.labelSmall,
-            color = t.textDim,
+            color = Pal.TextDim,
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = analysis?.let {
-                String.format(
-                    Locale.US,
-                    "EV %+.2f · S %.0f%%",
-                    it.suggestedExposure,
-                    it.subjectConfidence * 100
-                )
-            } ?: "—",
-            style = MaterialTheme.typography.labelSmall,
-            color = t.textDim.copy(alpha = 0.8f),
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1
-        )
+        if (analysis != null) {
+            Text(
+                text = String.format(Locale.US, "EV %+.2f", analysis.suggestedExposure),
+                style = MaterialTheme.typography.labelSmall,
+                color = Pal.TextDim,
+                fontFamily = FontFamily.Monospace
+            )
+        }
     }
 }
 
 @Composable
-private fun ToolTabs(
-    selectedIndex: Int,
-    tabs: List<EditorTab>,
-    onSelect: (Int) -> Unit
-) {
-    val t = LocalAnatej.current
-    if (t.mode == DesignMode.Expressive) {
-        TabRow(
-            selectedTabIndex = selectedIndex,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            containerColor = Color.Transparent,
-            contentColor = t.accent,
-            divider = {}
-        ) {
-            tabs.forEachIndexed { index, tab ->
-                Tab(
-                    selected = index == selectedIndex,
-                    onClick = { onSelect(index) },
-                    text = {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (index == selectedIndex) t.accent else t.textDim
-                        )
-                    }
-                )
-            }
-        }
-        return
-    }
-
-    val shape = RoundedCornerShape(t.smallCorner)
+private fun ToolRail(selectedIndex: Int, tabs: List<EditorTab>, onSelect: (Int) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 5.dp)
-            .clip(shape)
-            .background(t.panel)
-            .border(1.dp, t.line, shape)
-            .padding(3.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         tabs.forEachIndexed { index, tab ->
             val selected = index == selectedIndex
-            val itemShape = RoundedCornerShape(t.smallCorner - 2.dp)
+            val shape = RoundedCornerShape(12.dp)
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(itemShape)
-                    .background(if (selected) t.accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .clip(shape)
+                    .background(if (selected) Pal.Accent.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable { onSelect(index) }
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "0${index + 1}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) t.accent else t.textDim.copy(alpha = 0.55f),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 7.sp
+                    text = tab.glyph,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (selected) Pal.Accent else Pal.TextDim
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = tab.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) t.accent else t.textDim,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp,
+                    color = if (selected) Pal.Accent else Pal.TextDim,
+                    fontSize = 8.5.sp,
                     maxLines = 1
                 )
             }
@@ -608,99 +635,108 @@ private fun ToolTabs(
 }
 
 @Composable
-private fun PanelContainer(content: @Composable () -> Unit) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(topStart = t.cardCorner, topEnd = t.cardCorner)
+private fun PanelContainer(
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape,
+    content: @Composable () -> Unit
+) {
+    val sized = if (modifier == Modifier) modifier.fillMaxWidth().height(300.dp) else modifier
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(296.dp)
-            .border(1.dp, t.line, shape)
+        modifier = sized
+            .border(1.dp, Pal.Line, shape)
             .clip(shape)
-            .background(t.panel)
+            .background(Pal.Surface)
     ) {
         content()
     }
 }
 
 @Composable
-private fun AutoPanel(state: EditorUiState, viewModel: EditorViewModel) {
-    val t = LocalAnatej.current
-    val analysis = state.analysis
-
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MonoLabel("SIGNAL ANALYSIS", t.accent)
-            Spacer(Modifier.weight(1f))
-            MonoLabel(
-                text = when {
-                    analysis == null -> "NOT SCANNED"
-                    analysis.subjectConfidence >= 0.25f -> "SUBJECT LOCK"
-                    else -> "NO SUBJECT"
-                },
-                color = t.textDim
-            )
+private fun PanelHeader(
+    title: String,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, color = Pal.Text)
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Pal.TextDim)
+            }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = analysis?.verdict ?: "Frame not scanned",
-            style = MaterialTheme.typography.titleLarge,
-            color = t.text
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = analysis?.suggestion
-                ?: "Scan on import is off. Run a manual histogram and subject scan.",
-            style = MaterialTheme.typography.bodySmall,
-            color = t.textDim,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+        if (trailing != null) trailing()
+    }
+}
+
+@Composable
+private fun MicroLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = Pal.TextDim,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+    )
+}
+
+// -------------------------------------------------------------------- Auto
+
+@Composable
+private fun AutoPanel(state: EditorUiState, viewModel: EditorViewModel) {
+    val analysis = state.analysis
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        PanelHeader(
+            title = "Auto",
+            subtitle = analysis?.suggestion ?: "Scan this photo to measure exposure and find the subject.",
+            trailing = {
+                Text(
+                    text = "RESET ALL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Pal.Danger.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100))
+                        .clickable(enabled = state.source != null) { viewModel.resetAll() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
         )
         Spacer(Modifier.height(10.dp))
-
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCell(
-                label = "MEDIAN",
-                value = analysis?.let { "${(it.medianLuma * 100).roundToInt()}%" } ?: "—",
-                hint = "luma",
-                modifier = Modifier.weight(1f)
-            )
-            StatCell(
-                label = "SHADOWS",
-                value = analysis?.let { "${(it.darkFraction * 100).roundToInt()}%" } ?: "—",
-                hint = "crushed",
-                modifier = Modifier.weight(1f)
-            )
-            StatCell(
-                label = "RANGE",
-                value = analysis?.let { "${(it.dynamicRange * 100).roundToInt()}%" } ?: "—",
-                hint = "P5–P95",
-                modifier = Modifier.weight(1f)
-            )
+            StatCell("MEDIAN", analysis?.let { "${(it.medianLuma * 100).roundToInt()}%" } ?: "—", Modifier.weight(1f))
+            StatCell("SHADOWS", analysis?.let { "${(it.darkFraction * 100).roundToInt()}%" } ?: "—", Modifier.weight(1f))
+            StatCell("RANGE", analysis?.let { "${(it.dynamicRange * 100).roundToInt()}%" } ?: "—", Modifier.weight(1f))
         }
-
-        Spacer(Modifier.height(12.dp))
-
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = analysis?.verdict ?: "Not scanned yet",
+            style = MaterialTheme.typography.titleMedium,
+            color = Pal.Text
+        )
+        Spacer(Modifier.height(4.dp))
         ValueSlider(
             label = "Auto rescue strength",
             value = state.autoRescueStrength,
             range = 0.3f..2f,
             onChange = viewModel::setAutoRescueStrength,
             format = { "${(it * 100).roundToInt()}%" },
-            enabled = state.source != null
+            enabled = state.source != null,
+            defaultValue = 1f
         )
-
+        Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AnatejButton(
-                text = if (analysis == null) "Scan frame" else "Auto-rescue",
+                text = if (analysis == null) "Scan photo" else "Auto rescue",
                 onClick = if (analysis == null) viewModel::rescan else viewModel::autoEnhance,
                 modifier = Modifier.weight(1f),
                 enabled = state.source != null
             )
             AnatejButton(
-                text = "Reset all",
-                onClick = viewModel::resetAll,
+                text = "Scan again",
+                onClick = viewModel::rescan,
                 modifier = Modifier.weight(1f),
+                enabled = state.source != null,
                 filled = false
             )
         }
@@ -708,37 +744,22 @@ private fun AutoPanel(state: EditorUiState, viewModel: EditorViewModel) {
 }
 
 @Composable
-private fun StatCell(
-    label: String,
-    value: String,
-    hint: String,
-    modifier: Modifier = Modifier
-) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(t.smallCorner)
+private fun StatCell(label: String, value: String, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
             .clip(shape)
-            .background(t.panelAlt)
-            .border(1.dp, t.line, shape)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .background(Pal.Surface2)
+            .border(1.dp, Pal.Line, shape)
+            .padding(horizontal = 11.dp, vertical = 8.dp)
     ) {
-        MonoLabel(label, t.textDim, size = 8.sp)
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge,
-            color = t.text
-        )
-        Text(
-            text = hint,
-            style = MaterialTheme.typography.labelSmall,
-            color = t.textDim.copy(alpha = 0.7f),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 8.sp
-        )
+        MonoLabel(label, Pal.TextDim, size = 8.5.sp)
+        Spacer(Modifier.height(3.dp))
+        Text(value, style = MaterialTheme.typography.titleLarge, color = Pal.Text)
     }
 }
+
+// -------------------------------------------------------------------- Light
 
 private data class LightPreset(
     val name: String,
@@ -769,194 +790,137 @@ private fun LightPanel(
     gestureIsLight: Boolean,
     onInteractionMode: (Boolean) -> Unit
 ) {
-    val t = LocalAnatej.current
     val light = state.light
     val analysis = state.analysis
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-
     Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Portrait light",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = t.text
-                )
-                Text(
-                    text = if (light.enabled) "One slider to brighten the face." +
-                        " Advanced tools aim and shape it."
-                        else "One slider to brighten the face, OPPO-style.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = t.textDim
-                )
+        PanelHeader(
+            title = "Portrait light",
+            subtitle = if (light.enabled) "Drag on the photo to move the key light." else "Relight the subject after the shot.",
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SmallTextAction("RESET") { viewModel.resetLight() }
+                    AnatejSwitch(checked = light.enabled, onCheckedChange = viewModel::setLightEnabled)
+                }
             }
-            AnatejSwitch(
-                checked = light.enabled,
-                onCheckedChange = viewModel::setLightEnabled
-            )
-        }
-
-        Spacer(Modifier.height(6.dp))
+        )
+        Spacer(Modifier.height(4.dp))
         ValueSlider(
             label = "Brighten face",
             value = light.intensity.coerceIn(0f, 100f),
             range = 0f..100f,
             onChange = viewModel::brightenFace,
             format = { "${it.roundToInt()} / 100" },
-            enabled = true,
-            compact = true
+            defaultValue = 42f
         )
-        Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AnatejButton(
                 text = "Auto-brighten",
                 onClick = viewModel::autoPlaceLight,
                 modifier = Modifier.weight(1f),
-                enabled = analysis != null
+                enabled = analysis != null,
+                compact = true
             )
             AnatejButton(
-                text = if (showAdvanced) "Hide advanced" else "Advanced tools",
+                text = if (showAdvanced) "Hide tools" else "Advanced tools",
                 onClick = { showAdvanced = !showAdvanced },
                 modifier = Modifier.weight(1f),
-                filled = false
+                filled = false,
+                compact = true
             )
         }
-
         if (!showAdvanced) {
-            // Simple mode: nothing else. The 0–30 slider above is the whole job.
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MonoLabel(text = "TAP ● 0–100 TO BRIGHTEN THE SUBJECT.", color = t.textDim)
-            }
-        } else {
-
-        Spacer(Modifier.height(8.dp))
-
+            Text(
+                text = "Slide to brighten the face. Open Advanced tools for direction, colour and subject masking.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Pal.TextDim
+            )
+            return@Column
+        }
+        Spacer(Modifier.height(4.dp))
         MicroLabel("KEY PRESETS")
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(vertical = 2.dp, horizontal = 1.dp)
-        ) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(LightPresets) { preset ->
-                PresetChip(
-                    name = preset.name,
-                    selected = preset.name.equals("Natural", ignoreCase = true) &&
-                        kotlin.math.abs(light.azimuth - preset.azimuth) < 1f &&
-                        kotlin.math.abs(light.elevation - preset.elevation) < 1f,
-                    onClick = {
-                        viewModel.updateLight("light-preset") {
-                            it.copy(
-                                enabled = true,
-                                azimuth = preset.azimuth,
-                                elevation = preset.elevation,
-                                softness = preset.softness,
-                                fill = preset.fill,
-                                radius = preset.radius,
-                                intensity = preset.intensity,
-                                warmth = preset.warmth
-                            )
-                        }
+                val selected = abs(light.azimuth - preset.azimuth) < 1f && abs(light.elevation - preset.elevation) < 1f
+                PillChip(preset.name, selected, onClick = {
+                    viewModel.updateLight("light-preset") {
+                        it.copy(
+                            enabled = true,
+                            azimuth = preset.azimuth,
+                            elevation = preset.elevation,
+                            softness = preset.softness,
+                            fill = preset.fill,
+                            radius = preset.radius,
+                            intensity = preset.intensity,
+                            warmth = preset.warmth
+                        )
                     }
-                )
+                })
             }
         }
-
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             MicroLabel("LIGHT DIRECTION")
             Spacer(Modifier.weight(1f))
-            MonoLabel(
-                text = "AZ ${light.azimuth.roundToInt()}° · EL ${light.elevation.roundToInt()}°",
-                color = t.textDim
-            )
+            MonoLabel("AZ ${light.azimuth.roundToInt()}° · EL ${light.elevation.roundToInt()}°", Pal.TextDim)
         }
-        Spacer(Modifier.height(4.dp))
         DirectionPad(
             light = light,
             enabled = light.enabled,
             onDirection = { az, el ->
-                viewModel.updateLight("light-direction") {
-                    it.copy(azimuth = az, elevation = el)
-                }
+                viewModel.updateLight("light-direction") { it.copy(azimuth = az, elevation = el) }
             },
-            modifier = Modifier.fillMaxWidth().height(108.dp)
+            modifier = Modifier.fillMaxWidth().height(104.dp)
         )
-
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            MicroLabel("KEY")
+            MicroLabel("STYLE")
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SegmentedToggle(
-                    label = "◉ LIGHT",
-                    selected = gestureIsLight,
-                    onClick = { onInteractionMode(true) }
-                )
-                SegmentedToggle(
-                    label = "◐ PAN",
-                    selected = !gestureIsLight,
-                    onClick = { onInteractionMode(false) }
-                )
+                PillChip("Softbox", light.style == LightStyle.Softbox, onClick = {
+                    viewModel.updateLight("light-style") { it.copy(style = LightStyle.Softbox) }
+                })
+                PillChip("Flashlight", light.style == LightStyle.Flashlight, onClick = {
+                    viewModel.updateLight("light-style") { it.copy(style = LightStyle.Flashlight) }
+                })
             }
         }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MicroLabel("LIGHT STYLE")
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            MicroLabel("DRAG ON PHOTO")
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SegmentedToggle(
-                    label = "◐ SOFTBOX",
-                    selected = light.style == com.anatej.photo.model.LightStyle.Softbox,
-                    onClick = { viewModel.updateLight("light-style") { it.copy(style = com.anatej.photo.model.LightStyle.Softbox) } }
-                )
-                SegmentedToggle(
-                    label = "◉ FLASH",
-                    selected = light.style == com.anatej.photo.model.LightStyle.Flashlight,
-                    onClick = { viewModel.updateLight("light-style") { it.copy(style = com.anatej.photo.model.LightStyle.Flashlight) } }
-                )
+                PillChip("Moves light", gestureIsLight, onClick = { onInteractionMode(true) })
+                PillChip("Pans photo", !gestureIsLight, onClick = { onInteractionMode(false) })
             }
         }
-
-        ValueSlider(
-            label = "Intensity",
-            value = light.intensity.coerceIn(0f, 100f),
-            range = 0f..100f,
-            onChange = { value -> viewModel.updateLight("light-intensity") { it.copy(intensity = value) } },
-            format = { "${it.roundToInt()} / 100" },
-            enabled = light.enabled,
-            compact = true
-        )
         ValueSlider(
             label = "Radius",
             value = light.radius,
             range = 0.1f..1.6f,
             onChange = { value -> viewModel.updateLight("light-radius") { it.copy(radius = value) } },
             format = { "${(((it - 0.1f) / 1.5f) * 100).roundToInt()}%" },
-            enabled = light.enabled,
-            compact = true
+            enabled = light.enabled
         )
         ValueSlider(
             label = "Softness",
             value = light.softness,
             range = 0f..1f,
             onChange = { value -> viewModel.updateLight("light-softness") { it.copy(softness = value) } },
-            format = ::percent,
+            format = { "${(it * 100).roundToInt()}%" },
             enabled = light.enabled,
-            compact = true
+            defaultValue = 0.5f
         )
         ValueSlider(
             label = "Fill / shadow lift",
             value = light.fill,
             range = 0f..1f,
             onChange = { value -> viewModel.updateLight("light-fill") { it.copy(fill = value) } },
-            format = ::percent,
+            format = { "${(it * 100).roundToInt()}%" },
             enabled = light.enabled,
-            compact = true
+            defaultValue = 0.22f
         )
         ValueSlider(
             label = "Warmth",
@@ -965,41 +929,34 @@ private fun LightPanel(
             onChange = { value -> viewModel.updateLight("light-warmth") { it.copy(warmth = value) } },
             format = ::signedPercent,
             enabled = light.enabled,
-            compact = true
+            defaultValue = 0.30f
         )
-
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
             Column(Modifier.weight(1f)) {
                 MonoLabel(
                     text = when {
                         state.maskScanning -> "SUBJECT MASK · SCANNING"
-                        state.subjectMask != null -> "SUBJECT MASK · SURFACE"
+                        state.subjectMask != null -> "SUBJECT MASK · READY"
                         state.relightNormals != null -> "SURFACE RELIGHT · READY"
                         else -> "SUBJECT MASK · UNAVAILABLE"
                     },
-                    color = if (state.subjectMask != null || state.relightNormals != null) {
-                        t.good.copy(alpha = 0.85f)
-                    } else {
-                        t.textDim
-                    }
+                    color = if (state.subjectMask != null || state.relightNormals != null) Pal.Good else Pal.TextDim
                 )
+                Spacer(Modifier.height(4.dp))
+                Text("Subject masking", style = MaterialTheme.typography.bodyMedium, color = Pal.Text)
             }
             if (state.subjectMask != null) {
-                SmallAction(
+                Text(
                     text = if (showMask) "HIDE MASK" else "VIEW MASK",
-                    onClick = { onShowMaskChange(!showMask) }
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Pal.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100))
+                        .clickable { onShowMaskChange(!showMask) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MonoLabel(text = "SUBJECT MASKING", color = t.textDim)
-            Spacer(Modifier.weight(1f))
-            AnatejSwitch(
-                checked = light.subjectOnly,
-                onCheckedChange = viewModel::setLightSubjectOnly
-            )
+            AnatejSwitch(checked = light.subjectOnly, onCheckedChange = viewModel::setLightSubjectOnly)
         }
         if (light.subjectOnly) {
             ValueSlider(
@@ -1007,91 +964,35 @@ private fun LightPanel(
                 value = light.spill,
                 range = 0f..1f,
                 onChange = { value -> viewModel.updateLight("light-spill") { it.copy(spill = value) } },
-                format = ::percent,
+                format = { "${(it * 100).roundToInt()}%" },
                 enabled = light.enabled,
-                compact = true
+                defaultValue = 0.05f
             )
         }
-
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MonoLabel(
-                text = "POS ${(light.x * 100).roundToInt()} / ${(light.y * 100).roundToInt()}" +
-                    if (analysis != null) " · CONF ${(analysis.subjectConfidence * 100).roundToInt()}%" else "",
-                color = t.textDim
-            )
-            Spacer(Modifier.weight(1f))
-            AnatejButton(
-                text = "Auto-place",
-                onClick = viewModel::autoPlaceLight,
-                filled = false,
-                enabled = analysis != null
-            )
-        }
-        } // advanced tools
-    }
-}
-
-@Composable
-private fun PresetChip(name: String, selected: Boolean, onClick: () -> Unit) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(100)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) t.accent else t.panelAlt)
-            .border(1.dp, if (selected) t.accent else t.line, shape)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-    ) {
-        Text(
-            text = name.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) t.accentInk else t.textDim,
-            fontFamily = FontFamily.Monospace
-        )
-    }
-}
-
-@Composable
-private fun SegmentedToggle(label: String, selected: Boolean, onClick: () -> Unit) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(100)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) t.accent else t.panelAlt)
-            .border(1.dp, if (selected) t.accent else t.line, shape)
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) t.accentInk else t.textDim,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.sp
+        MonoLabel(
+            "LIGHT POSITION ${(light.x * 100).roundToInt()} / ${(light.y * 100).roundToInt()}" +
+                if (analysis != null) " · SUBJECT CONFIDENCE ${(analysis.subjectConfidence * 100).roundToInt()}%" else "",
+            Pal.TextDim
         )
     }
 }
 
 @Composable
 private fun DirectionPad(
-    light: com.anatej.photo.model.PortraitLight,
+    light: PortraitLight,
     enabled: Boolean,
     onDirection: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(t.smallCorner)
+    val shape = RoundedCornerShape(14.dp)
     val azimuth = light.azimuth
     val elevation = light.elevation
     Canvas(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.4f)
             .clip(shape)
-            .background(t.panelAlt)
-            .border(1.dp, t.line, shape)
+            .background(Pal.Surface2)
+            .border(1.dp, Pal.Line, shape)
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectDragGestures(
@@ -1111,353 +1012,226 @@ private fun DirectionPad(
     ) {
         val cx = size.width / 2f
         val cy = size.height / 2f
-        drawLine(t.line, Offset(0f, cy), Offset(size.width, cy), 1.dp.toPx())
-        drawLine(t.line, Offset(cx, 0f), Offset(cx, size.height), 1.dp.toPx())
-        drawCircle(t.line, radius = size.minDimension * 0.28f, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+        drawLine(Pal.Line, Offset(0f, cy), Offset(size.width, cy), 1.dp.toPx())
+        drawLine(Pal.Line, Offset(cx, 0f), Offset(cx, size.height), 1.dp.toPx())
+        drawCircle(Pal.Line, radius = size.minDimension * 0.28f, style = Stroke(1.dp.toPx()))
         val px = cx + (azimuth / 90f) * (size.width / 2f - 14.dp.toPx())
         val py = cy - (elevation / 90f) * (size.height / 2f - 10.dp.toPx())
-        drawLine(
-            Color.White.copy(alpha = 0.55f),
-            Offset(cx, cy),
-            Offset(px, py),
-            1.5.dp.toPx()
+        drawLine(Color.White.copy(alpha = 0.4f), Offset(cx, cy), Offset(px, py), 1.5.dp.toPx())
+        drawCircle(Pal.Accent, radius = 9.dp.toPx(), center = Offset(px, py))
+        drawCircle(Color.White.copy(alpha = 0.85f), radius = 9.dp.toPx(), center = Offset(px, py), style = Stroke(1.dp.toPx()))
+        drawCircle(Pal.AccentInk, radius = 2.5.dp.toPx(), center = Offset(px, py))
+        drawCircle(Pal.Accent, radius = 3.dp.toPx(), center = Offset(cx, cy))
+    }
+}
+
+// -------------------------------------------------------------------- Adjust
+
+@Composable
+private fun AdjustPanel(state: EditorUiState, viewModel: EditorViewModel) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        PanelHeader(
+            title = "Adjust",
+            subtitle = "Light, colour and film finish",
+            trailing = {
+                Text(
+                    text = "RESET",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Pal.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(100))
+                        .clickable { viewModel.resetAdjustments() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
         )
-        drawCircle(t.accent, radius = 9.dp.toPx(), center = Offset(px, py))
-        drawCircle(Color.White.copy(alpha = 0.85f), radius = 9.dp.toPx(), center = Offset(px, py), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
-        drawCircle(t.accent, radius = 2.5.dp.toPx(), center = Offset(px, py))
-        drawCircle(t.accent, radius = 3.dp.toPx(), center = Offset(cx, cy))
-        drawLine(Color.White.copy(alpha = 0.4f), Offset(cx, cy - 8.dp.toPx()), Offset(cx, cy), 1.dp.toPx())
+        MicroLabel("LIGHT")
+        val a = state.adjustments
+        AdjustSlider("Exposure", a.exposure, -2f..2f, { "${String.format(Locale.US, "%+.2f", it)} EV" }, viewModel, "adj.exposure") { v -> copy(exposure = v) }
+        AdjustSlider("Contrast", a.contrast, -1f..1f, ::signedPercent, viewModel, "adj.contrast") { v -> copy(contrast = v) }
+        AdjustSlider("Highlights", a.highlights, -1f..1f, ::signedPercent, viewModel, "adj.highlights") { v -> copy(highlights = v) }
+        AdjustSlider("Shadows", a.shadows, -1f..1f, ::signedPercent, viewModel, "adj.shadows") { v -> copy(shadows = v) }
+        AdjustSlider("Whites", a.whites, -1f..1f, ::signedPercent, viewModel, "adj.whites") { v -> copy(whites = v) }
+        AdjustSlider("Blacks", a.blacks, -1f..1f, ::signedPercent, viewModel, "adj.blacks") { v -> copy(blacks = v) }
+        MicroLabel("COLOR")
+        AdjustSlider("Saturation", a.saturation, -1f..1f, ::signedPercent, viewModel, "adj.saturation") { v -> copy(saturation = v) }
+        AdjustSlider("Temperature", a.warmth, -1f..1f, ::signedPercent, viewModel, "adj.warmth") { v -> copy(warmth = v) }
+        AdjustSlider("Tint", a.tint, -1f..1f, ::signedPercent, viewModel, "adj.tint") { v -> copy(tint = v) }
+        AnatejButton(
+            text = "Auto white balance",
+            onClick = viewModel::autoWhiteBalance,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            compact = true,
+            filled = false
+        )
+        AdjustSlider("Shadow tint", a.shadowTint, -1f..1f, ::signedPercent, viewModel, "adj.shadowTint") { v -> copy(shadowTint = v) }
+        AdjustSlider("Highlight tint", a.highlightTint, -1f..1f, ::signedPercent, viewModel, "adj.highlightTint") { v -> copy(highlightTint = v) }
+        MicroLabel("FINISH")
+        AdjustSlider("Fade", a.fade, 0f..1f, ::percent, viewModel, "adj.fade") { v -> copy(fade = v) }
+        AdjustSlider("Vignette", a.vignette, 0f..1f, ::percent, viewModel, "adj.vignette") { v -> copy(vignette = v) }
+        AdjustSlider("Grain", a.grain, 0f..1f, ::percent, viewModel, "adj.grain") { v -> copy(grain = v) }
+        AdjustSlider("Sharpness", a.sharpness, -1f..1f, ::signedPercent, viewModel, "adj.sharpness") { v -> copy(sharpness = v) }
+        AdjustSlider("Bloom", a.bloom, 0f..1f, ::percent, viewModel, "adj.bloom") { v -> copy(bloom = v) }
+        AdjustSlider("Halation", a.halation, 0f..1f, ::percent, viewModel, "adj.halation") { v -> copy(halation = v) }
+        MicroLabel("RETOUCH · SUBJECT MASK")
+        AdjustSlider("Skin smooth", a.skinSmooth, 0f..1f, ::percent, viewModel, "adj.skinSmooth") { v -> copy(skinSmooth = v) }
+        AdjustSlider("Background dim", a.backgroundDim, 0f..1f, ::percent, viewModel, "adj.backgroundDim") { v -> copy(backgroundDim = v) }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+            MicroLabel("TONE CURVE")
+            Spacer(Modifier.weight(1f))
+            SmallTextAction("RESET") { viewModel.resetCurve() }
+        }
+        CurveEditor(
+            curve = state.curve,
+            onChange = viewModel::setCurve,
+            modifier = Modifier.fillMaxWidth().height(150.dp).padding(vertical = 4.dp)
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            MicroLabel("HSL · COLOR MIXER")
+            Spacer(Modifier.weight(1f))
+            SmallTextAction("RESET") { viewModel.resetHsl() }
+        }
+        HslEditor(state = state, viewModel = viewModel)
+        Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun MicroLabel(text: String) {
-    val t = LocalAnatej.current
+private fun SmallTextAction(label: String, onClick: () -> Unit) {
     Text(
-        text = text,
+        text = label,
         style = MaterialTheme.typography.labelSmall,
-        color = t.textDim,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 9.sp
+        color = Pal.Accent,
+        modifier = Modifier
+            .clip(RoundedCornerShape(100))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp)
     )
 }
 
 @Composable
-private fun CropPanel(state: EditorUiState, viewModel: EditorViewModel) {
-    val t = LocalAnatej.current
-    val crop = state.crop
-    val lock = crop.aspectLock
-    val source = state.source
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp)
+private fun CurveEditor(
+    curve: ToneCurve,
+    onChange: (ToneCurve) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val curveNow by rememberUpdatedState(curve)
+    val changeNow by rememberUpdatedState(onChange)
+    var activeIndex by remember { mutableStateOf(-1) }
+    val xs = remember { floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f) }
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Pal.Surface2)
+            .border(1.dp, Pal.Line, RoundedCornerShape(14.dp))
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        val w = size.width.toFloat()
+                        val h = size.height.toFloat()
+                        var best = 0
+                        var bestDist = Float.MAX_VALUE
+                        for (i in xs.indices) {
+                            val nx = xs[i]
+                            val ny = 1f - curveNow.points[i]
+                            val d = kotlin.math.hypot(pos.x - nx * w, pos.y - ny * h)
+                            if (d < bestDist) { bestDist = d; best = i }
+                        }
+                        activeIndex = best
+                        changeNow(curveNow.withPoint(best, 1f - (pos.y / h)))
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        if (activeIndex in xs.indices) {
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            changeNow(curveNow.withPoint(activeIndex, 1f - (change.position.y / h)))
+                        }
+                    },
+                    onDragEnd = { activeIndex = -1 },
+                    onDragCancel = { activeIndex = -1 }
+                )
+            }
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Crop & geometry",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = t.text
-                )
-                Text(
-                    text = "Drag corner or edge handles on the frame, or drag inside to pan. Switch tabs to preview the cropped frame.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = t.textDim
-                )
-            }
+        val w = size.width
+        val h = size.height
+        for (i in 1..3) {
+            drawLine(Pal.Line.copy(alpha = 0.6f), Offset(w * i / 4f, 0f), Offset(w * i / 4f, h), 1f)
+            drawLine(Pal.Line.copy(alpha = 0.6f), Offset(0f, h * i / 4f), Offset(w, h * i / 4f), 1f)
         }
-        Spacer(Modifier.height(10.dp))
-        MicroLabel("ASPECT RATIO")
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PresetChip("FREE", kotlin.math.abs(lock) < 0.01f) { viewModel.setCropAspect(0f) }
-            PresetChip("ORIG", lock < -0.5f) { viewModel.setCropAspect(-1f) }
-            PresetChip("1:1", kotlin.math.abs(lock - 1f) < 0.02f) { viewModel.setCropAspect(1f) }
-            PresetChip("4:5", kotlin.math.abs(lock - 0.8f) < 0.02f) { viewModel.setCropAspect(0.8f) }
-            PresetChip("3:2", kotlin.math.abs(lock - 1.5f) < 0.02f) { viewModel.setCropAspect(1.5f) }
-            PresetChip("16:9", kotlin.math.abs(lock - 1.7778f) < 0.03f) { viewModel.setCropAspect(1.7778f) }
-            PresetChip("9:16", kotlin.math.abs(lock - 0.5625f) < 0.02f) { viewModel.setCropAspect(0.5625f) }
+        drawLine(Pal.Line, Offset(0f, h), Offset(w, 0f), 1f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
+        val path = Path()
+        for (i in 0..48) {
+            val x = i / 48f
+            val y = curve.evaluate(x)
+            val px = x * w
+            val py = (1f - y) * h
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
         }
-        Spacer(Modifier.height(10.dp))
-        ValueSlider(
-            label = "Straighten",
-            value = crop.straighten,
-            range = -45f..45f,
-            onChange = viewModel::setCropStraighten,
-            format = { String.format(Locale.US, "%+.1f°", it) },
-            compact = true,
-            defaultValue = 0f
-        )
-        Spacer(Modifier.height(6.dp))
-        MicroLabel("TRANSFORM")
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AnatejButton(
-                text = "↻ 90°",
-                onClick = viewModel::rotate90,
-                modifier = Modifier.weight(1f),
-                filled = false
-            )
-            AnatejButton(
-                text = "⇄ Flip",
-                onClick = viewModel::flipHorizontal,
-                modifier = Modifier.weight(1f),
-                filled = false
-            )
-            AnatejButton(
-                text = "Reset",
-                onClick = viewModel::resetCrop,
-                modifier = Modifier.weight(0.85f),
-                filled = false,
-                enabled = crop.isCropped || lock != 0f
-            )
+        drawPath(path, Pal.Accent, style = Stroke(2.5.dp.toPx()))
+        for (i in 0..4) {
+            val px = xs[i] * w
+            val py = (1f - curve.points[i]) * h
+            drawCircle(Pal.Bg, radius = 7.dp.toPx(), center = Offset(px, py))
+            drawCircle(if (activeIndex == i) Pal.Accent else Color.White, radius = 5.dp.toPx(), center = Offset(px, py))
         }
-        Spacer(Modifier.height(10.dp))
-        val sizeInfo = if (source != null) {
-            val cw = (crop.width * source.width).roundToInt()
-            val ch = (crop.height * source.height).roundToInt()
-            "$cw × $ch PX"
-        } else {
-            "FULL FRAME"
-        }
-        MonoLabel(
-            text = if (crop.isCropped) {
-                "ACTIVE CROP · $sizeInfo · NON-DESTRUCTIVE"
-            } else {
-                "FULL FRAME · $sizeInfo · DRAG HANDLES TO CROP"
-            },
-            color = if (crop.isCropped) t.accent else t.textDim
-        )
-    }
-}
-
-private fun Float.nf1(): String = String.format(java.util.Locale.US, "%.1f", this)
-
-@Composable
-private fun SquarePicPanel(state: EditorUiState, viewModel: EditorViewModel) {
-    val t = LocalAnatej.current
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Square Pic",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = t.text
-                )
-                Text(
-                    text = "Fit the entire photo inside a 1:1 square frame without cutting anything off.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = t.textDim
-                )
-            }
-            AnatejSwitch(
-                checked = state.squarePic,
-                onCheckedChange = viewModel::setSquarePic
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            MicroLabel("FRAME FILL")
-            Spacer(Modifier.weight(1f))
-            com.anatej.photo.model.SquareBgStyle.entries.forEach { style ->
-                PresetChip(
-                    name = style.label,
-                    selected = state.squareBgStyle == style,
-                    onClick = {
-                        if (!state.squarePic) viewModel.setSquarePic(true)
-                        viewModel.setSquareBgStyle(style)
-                    }
-                )
-            }
-        }
-        if (state.squareBgStyle == com.anatej.photo.model.SquareBgStyle.Blur) {
-            Spacer(Modifier.height(6.dp))
-            ValueSlider(
-                label = "Blur intensity",
-                value = state.squareBlur,
-                range = 0.15f..1f,
-                onChange = viewModel::setSquareBlur,
-                format = ::percent,
-                enabled = state.squarePic,
-                compact = true,
-                defaultValue = 0.75f
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        AnatejButton(
-            text = if (state.squarePic) "Disable Square Pic" else "Enable Square Pic",
-            onClick = { viewModel.setSquarePic(!state.squarePic) },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(6.dp))
-        MonoLabel(
-            text = if (state.squarePic) "LIVE · 1:1 SQUARE (${state.squareBgStyle.label} BARS)" else "OFF · EXPORT KEEPS ASPECT RATIO",
-            color = if (state.squarePic) t.accent else t.textDim
-        )
     }
 }
 
 @Composable
-private fun AdjustPanel(state: EditorUiState, viewModel: EditorViewModel) {
-    val t = LocalAnatej.current
-    val adjustments = state.adjustments
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Tone & colour",
-                style = MaterialTheme.typography.titleLarge,
-                color = t.text
-            )
-            Spacer(Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(100))
-                    .clickable { viewModel.resetAdjustments() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                MonoLabel("RESET", t.accent)
-            }
+private fun HslEditor(state: EditorUiState, viewModel: EditorViewModel) {
+    var band by rememberSaveable { mutableIntStateOf(0) }
+    val hsl = state.hsl
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(HslSettings.BandLabels.indices.toList()) { index ->
+            PillChip(HslSettings.BandLabels[index], band == index, onClick = { band = index })
         }
-
-        ValueSlider(
-            label = "Exposure",
-            value = adjustments.exposure,
-            range = -2f..2f,
-            onChange = { value -> viewModel.updateAdjustments("exposure") { it.copy(exposure = value) } },
-            format = { String.format(Locale.US, "%+.2f EV", it) }
-        )
-        ValueSlider(
-            label = "Contrast",
-            value = adjustments.contrast,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("contrast") { it.copy(contrast = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Highlights",
-            value = adjustments.highlights,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("highlights") { it.copy(highlights = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Shadows",
-            value = adjustments.shadows,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("shadows") { it.copy(shadows = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Whites",
-            value = adjustments.whites,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("whites") { it.copy(whites = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Blacks",
-            value = adjustments.blacks,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("blacks") { it.copy(blacks = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Saturation",
-            value = adjustments.saturation,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("saturation") { it.copy(saturation = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Warmth",
-            value = adjustments.warmth,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("warmth") { it.copy(warmth = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Fade",
-            value = adjustments.fade,
-            range = 0f..1f,
-            onChange = { value -> viewModel.updateAdjustments("fade") { it.copy(fade = value) } },
-            format = ::percent
-        )
-        ValueSlider(
-            label = "Vignette",
-            value = adjustments.vignette,
-            range = 0f..1f,
-            onChange = { value -> viewModel.updateAdjustments("vignette") { it.copy(vignette = value) } },
-            format = ::percent
-        )
-        ValueSlider(
-            label = "Grain",
-            value = adjustments.grain,
-            range = 0f..1f,
-            onChange = { value -> viewModel.updateAdjustments("grain") { it.copy(grain = value) } },
-            format = ::percent
-        )
-        ValueSlider(
-            label = "Sharpness",
-            value = adjustments.sharpness,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("sharpness") { it.copy(sharpness = value) } },
-            format = ::percent
-        )
-        ValueSlider(
-            label = "Bloom",
-            value = adjustments.bloom,
-            range = 0f..1f,
-            onChange = { value -> viewModel.updateAdjustments("bloom") { it.copy(bloom = value) } },
-            format = ::percent
-        )
-        ValueSlider(
-            label = "Film halation",
-            value = adjustments.halation,
-            range = 0f..1f,
-            onChange = { value -> viewModel.updateAdjustments("halation") { it.copy(halation = value) } },
-            format = ::percent
-        )
-        ValueSlider(
-            label = "Shadow tint (Teal ↔ Amber)",
-            value = adjustments.shadowTint,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("shadow-tint") { it.copy(shadowTint = value) } },
-            format = ::signedPercent
-        )
-        ValueSlider(
-            label = "Highlight tint (Cool ↔ Gold)",
-            value = adjustments.highlightTint,
-            range = -1f..1f,
-            onChange = { value -> viewModel.updateAdjustments("highlight-tint") { it.copy(highlightTint = value) } },
-            format = ::signedPercent
-        )
-        Spacer(Modifier.height(10.dp))
     }
+    Spacer(Modifier.height(4.dp))
+    ValueSlider(
+        label = "Hue",
+        value = hsl.hue[band],
+        range = -1f..1f,
+        onChange = { viewModel.setHsl(hsl.withHue(band, it), "hsl.hue.$band") },
+        format = ::signedPercent
+    )
+    ValueSlider(
+        label = "Saturation",
+        value = hsl.saturation[band],
+        range = -1f..1f,
+        onChange = { viewModel.setHsl(hsl.withSaturation(band, it), "hsl.sat.$band") },
+        format = ::signedPercent
+    )
+    ValueSlider(
+        label = "Luminance",
+        value = hsl.luminance[band],
+        range = -1f..1f,
+        onChange = { viewModel.setHsl(hsl.withLuminance(band, it), "hsl.lum.$band") },
+        format = ::signedPercent
+    )
 }
+
+@Composable
+private fun AdjustSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    format: (Float) -> String,
+    viewModel: EditorViewModel,
+    key: String,
+    transform: Adjustments.(Float) -> Adjustments
+) {
+    ValueSlider(
+        label = label,
+        value = value,
+        range = range,
+        onChange = { v -> viewModel.updateAdjustments(key) { it.transform(v) } },
+        format = format
+    )
+}
+
+// -------------------------------------------------------------------- Looks
 
 @Composable
 private fun LooksPanel(
@@ -1465,621 +1239,551 @@ private fun LooksPanel(
     viewModel: EditorViewModel,
     onImportLut: () -> Unit
 ) {
-    val t = LocalAnatej.current
-    var seriesIndex by rememberSaveable { mutableIntStateOf(state.look.series.ordinal) }
-    val series = LookSeries.entries[seriesIndex.coerceIn(0, LookSeries.entries.lastIndex)]
-    val favouriteLooks = remember(state.favouriteLooks) {
-        state.favouriteLooks.mapNotNull { Looks.byId[it] }.sortedBy { it.name }
+    var seriesName by rememberSaveable {
+        mutableStateOf(
+            if (state.look.id != Looks.Original.id) state.look.series.name
+            else LookSeries.Cinema.name
+        )
     }
-    val favouriteLuts = remember(state.favouriteLuts, state.savedLuts) {
-        state.savedLuts.filter { it.id in state.favouriteLuts }
-    }
-
-    LaunchedEffect(series) {
-        if (series == LookSeries.Lut) {
-            viewModel.refreshSavedLuts()
-            viewModel.scheduleLutThumbs()
-        }
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            LookSeries.entries.forEachIndexed { index, item ->
-                SeriesChip(
-                    label = item.label,
-                    ticker = item.ticker,
-                    selected = index == seriesIndex,
-                    onClick = { seriesIndex = index }
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        if (series == LookSeries.Lut) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    MonoLabel("3D LUT · .CUBE", t.accent)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = state.lut?.let { "${state.lutName ?: it.title} · ${it.size}³" } ?: "Import or pick a .cube LUT",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = t.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (state.savedLuts.isNotEmpty()) "${state.savedLuts.size} LUTs available · tap a card or import from Downloads/LUTs"
-                        else "Select one or multiple 33³ / 65³ .cube files from Downloads/LUTs",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = t.textDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+    val isMine = seriesName == "MINE"
+    val series = if (isMine) null else runCatching { LookSeries.valueOf(seriesName) }.getOrDefault(LookSeries.Cinema)
+    var presetDialog by remember { mutableStateOf(false) }
+    var presetName by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(top = 12.dp)) {
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            PanelHeader(
+                title = "Looks",
+                subtitle = when {
+                    isMine -> "Custom recipes saved on this device"
+                    state.look.id != Looks.Original.id -> "${state.look.name} · tap again to disable"
+                    else -> "Film stocks, custom presets and 3D LUTs"
                 }
-                Spacer(Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallAction(
-                        text = "IMPORT .CUBE",
-                        onClick = onImportLut
-                    )
-                    if (state.lut != null) {
-                        SmallAction(
-                            text = "CLEAR",
-                            onClick = viewModel::clearLut
-                        )
-                    }
-                }
-            }
-
-            if (state.savedLuts.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(state.savedLuts, key = { it.id }) { entry ->
-                        val active = state.lut != null && (state.lutName.equals(entry.name, ignoreCase = true) || state.lut.title.equals(entry.name, ignoreCase = true))
-                        LutCard(
-                            name = entry.name,
-                            thumbnail = state.lutThumbs[entry.id],
-                            selected = active,
-                            favourite = entry.id in state.favouriteLuts,
-                            onClick = { viewModel.selectSavedLut(entry) },
-                            onFavourite = { viewModel.toggleFavouriteLut(entry.id) }
-                        )
-                    }
-                }
-            } else {
-                Spacer(Modifier.height(10.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        PreviewChip(
-                            text = "NO LUTS YET",
-                            active = false,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            if (state.lut != null) {
-                Spacer(Modifier.height(8.dp))
+            )
+            if (state.look.id != Looks.Original.id && series != LookSeries.Lut) {
+                Spacer(Modifier.height(2.dp))
                 ValueSlider(
-                    label = "LUT strength",
-                    value = state.lutStrength,
-                    range = 0f..1f,
-                    onChange = viewModel::setLutStrength,
-                    format = ::percent,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                    defaultValue = 1f
-                )
-            }
-        } else if (series == LookSeries.Favourites) {
-            val hasAny = favouriteLooks.isNotEmpty() || favouriteLuts.isNotEmpty()
-            if (!hasAny) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 22.dp)) {
-                    MonoLabel("NO FAVOURITES YET", t.accent)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Tap the ☆ on any look or 3D LUT card to pin it here for one-tap access.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = t.textDim
-                    )
-                }
-            }
-            if (favouriteLooks.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MicroLabel("FAVOURITE LOOKS")
-                    Spacer(Modifier.weight(1f))
-                    MonoLabel("${favouriteLooks.size}", t.accent)
-                }
-                Spacer(Modifier.height(6.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(favouriteLooks, key = { "fav-" + it.id }) { look ->
-                        LookCard(
-                            look = look,
-                            thumbnail = state.thumbs[look.id],
-                            selected = state.look.id == look.id,
-                            favourite = true,
-                            onClick = { viewModel.setLook(look) },
-                            onFavourite = { viewModel.toggleFavouriteLook(look.id) }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            if (favouriteLuts.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MicroLabel("FAVOURITE LUTS")
-                    Spacer(Modifier.weight(1f))
-                    MonoLabel("${favouriteLuts.size}", t.accent)
-                }
-                Spacer(Modifier.height(6.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(favouriteLuts, key = { "fav-lut-" + it.id }) { entry ->
-                        val active = state.lut != null &&
-                            (state.lutName.equals(entry.name, ignoreCase = true) ||
-                                state.lut.title.equals(entry.name, ignoreCase = true))
-                        LutCard(
-                            name = entry.name,
-                            thumbnail = state.lutThumbs[entry.id],
-                            selected = active,
-                            favourite = true,
-                            onClick = { viewModel.selectSavedLut(entry) },
-                            onFavourite = { viewModel.toggleFavouriteLut(entry.id) }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            if (hasAny) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (state.look.id != Looks.Original.id) state.look.name
-                        else state.lutName ?: "Original",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = t.text
-                    )
-                    Spacer(Modifier.weight(1f))
-                    SmallAction(
-                        text = "OPEN ALL LOOKS",
-                        onClick = { seriesIndex = LookSeries.Cinema.ordinal }
-                    )
-                }
-            }
-        } else {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(Looks.forSeries(series), key = { it.id }) { look ->
-                    LookCard(
-                        look = look,
-                        thumbnail = state.thumbs[look.id],
-                        selected = state.look.id == look.id,
-                        favourite = look.id in state.favouriteLooks,
-                        onClick = { viewModel.setLook(look) },
-                        onFavourite = { viewModel.toggleFavouriteLook(look.id) }
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = state.look.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = t.text
-                    )
-                    Text(
-                        text = state.look.note,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = t.textDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val recipeTags = buildList {
-                        if (state.look.grain > 0.01f) add("GRAIN")
-                        if (state.look.bloom > 0.01f) add("BLOOM")
-                        if (state.look.halation > 0.01f) add("HALATION")
-                        if (kotlin.math.abs(state.look.shadowTint) > 0.01f || kotlin.math.abs(state.look.highlightTint) > 0.01f) add("SPLIT-TONE")
-                        if (state.look.vignette > 0.01f) add("VIGNETTE")
-                        if (state.look.fade > 0.01f) add("MATTE")
-                    }
-                    if (recipeTags.isNotEmpty()) {
-                        Spacer(Modifier.height(2.dp))
-                        MonoLabel(recipeTags.joinToString(" · "), t.accent.copy(alpha = 0.85f))
-                    }
-                    if (state.look.id != Looks.Original.id) {
-                        Spacer(Modifier.height(2.dp))
-                        MonoLabel("TAP AGAIN TO DISABLE", t.textDim.copy(alpha = 0.7f))
-                    }
-                }
-                if (state.look.id != Looks.Original.id) {
-                    MonoLabel("${(state.lookStrength * 100).roundToInt()}%", t.accent)
-                }
-            }
-
-            if (state.look.id != Looks.Original.id) {
-                ValueSlider(
-                    label = "Stock strength",
+                    label = "Look strength",
                     value = state.lookStrength,
                     range = 0f..1f,
                     onChange = viewModel::setLookStrength,
                     format = ::percent,
-                    modifier = Modifier.padding(horizontal = 18.dp),
                     defaultValue = 1f
                 )
             }
+            if (state.lut != null && (series == LookSeries.Lut || state.look.id == Looks.Original.id)) {
+                Spacer(Modifier.height(2.dp))
+                ValueSlider(
+                    label = "LUT strength · ${state.lutName ?: "3D LUT"}",
+                    value = state.lutStrength,
+                    range = 0f..1f,
+                    onChange = viewModel::setLutStrength,
+                    format = ::percent,
+                    defaultValue = 1f
+                )
+            }
+            Spacer(Modifier.height(6.dp))
         }
-
-        Spacer(Modifier.height(12.dp))
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item { PillChip("My Looks", isMine, onClick = { seriesName = "MINE" }) }
+            items(LookSeries.entries) { s ->
+                PillChip(s.label, selected = s == series, onClick = { seriesName = s.name })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        when (series) {
+            null -> MyPresetsGrid(state, viewModel) { presetName = ""; presetDialog = true }
+            LookSeries.Favourites -> FavouritesGrid(state, viewModel)
+            LookSeries.Lut -> LutGrid(state, viewModel, onImportLut)
+            else -> LookGrid(series, state, viewModel)
+        }
+    }
+    if (presetDialog) {
+        AlertDialog(
+            onDismissRequest = { presetDialog = false },
+            containerColor = Pal.Surface2,
+            titleContentColor = Pal.Text,
+            title = { Text("Save preset") },
+            text = {
+                Column {
+                    Text(
+                        "Save the current adjustments, look, light, curve and HSL mix as a reusable recipe.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Pal.TextDim
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = presetName,
+                        onValueChange = { presetName = it.take(32) },
+                        label = { Text("Preset name") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.savePreset(presetName)
+                        presetDialog = false
+                    },
+                    enabled = presetName.isNotBlank()
+                ) { Text("Save", color = Pal.Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { presetDialog = false }) { Text("Cancel", color = Pal.TextDim) }
+            }
+        )
     }
 }
 
 @Composable
-private fun SmallAction(text: String, onClick: () -> Unit) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(100)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .border(1.dp, t.accent.copy(alpha = 0.5f), shape)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp)
-    ) {
-        MonoLabel(text, t.accent)
-    }
-}
-
-@Composable
-private fun SeriesChip(
-    label: String,
-    ticker: String,
-    selected: Boolean,
-    onClick: () -> Unit
+private fun MyPresetsGrid(
+    state: EditorUiState,
+    viewModel: EditorViewModel,
+    onSaveClick: () -> Unit
 ) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(100)
-    Row(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) t.accent else t.panelAlt)
-            .border(1.dp, if (selected) t.accent else t.line, shape)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            MonoLabel(
+                text = if (state.customPresets.isEmpty()) "NO SAVED PRESETS"
+                else "${state.customPresets.size} SAVED PRESETS",
+                color = Pal.TextDim
+            )
+            Spacer(Modifier.weight(1f))
+            PillChip("Save current edit", true, onClick = onSaveClick)
+        }
+        Spacer(Modifier.height(8.dp))
+        if (state.customPresets.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "Tune a photo, then save your recipe here to reuse it on other images.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Pal.TextDim,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(state.customPresets, key = { it.id }) { preset ->
+                    val shape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(Pal.Surface2)
+                            .border(1.dp, Pal.Line, shape)
+                            .clickable { viewModel.applyPreset(preset.id) }
+                            .padding(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = preset.name.uppercase(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Pal.Text,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "×",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Pal.Danger,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { viewModel.deletePreset(preset.id) }
+                                    .padding(horizontal = 4.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        MonoLabel(
+                            text = buildString {
+                                append(preset.lookId.substringAfterLast('.').uppercase())
+                                if (preset.light.enabled) append(" · LIGHT")
+                                if (!preset.curve.isIdentity) append(" · CURVE")
+                                if (!preset.hsl.isIdentity) append(" · HSL")
+                            },
+                            color = Pal.Accent,
+                            size = 8.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LookGrid(series: LookSeries, state: EditorUiState, viewModel: EditorViewModel) {
+    val looks = remember(series) { Looks.forSeries(series) }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) t.accentInk else t.textDim,
-            fontFamily = FontFamily.Monospace
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = ticker,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) t.accentInk.copy(alpha = 0.65f) else t.textDim.copy(alpha = 0.5f),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 7.sp
-        )
+        items(looks, key = { it.id }) { look ->
+            LookCard(
+                look = look,
+                thumb = state.thumbs[look.id],
+                selected = state.look.id == look.id,
+                favourite = look.id in state.favouriteLooks,
+                onSelect = { viewModel.setLook(look) },
+                onFavourite = { viewModel.toggleFavouriteLook(look.id) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavouritesGrid(state: EditorUiState, viewModel: EditorViewModel) {
+    val favLooks = Looks.all.filter { it.id in state.favouriteLooks }
+    val favLuts = state.savedLuts.filter { it.id in state.favouriteLuts }
+    if (favLooks.isEmpty() && favLuts.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "Tap ☆ on any look or LUT to pin it here.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Pal.TextDim,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(favLooks, key = { it.id }) { look ->
+            LookCard(
+                look = look,
+                thumb = state.thumbs[look.id],
+                selected = state.look.id == look.id,
+                favourite = true,
+                onSelect = { viewModel.setLook(look) },
+                onFavourite = { viewModel.toggleFavouriteLook(look.id) }
+            )
+        }
+        items(favLuts, key = { it.id }) { entry ->
+            LutCard(
+                entry = entry,
+                thumb = state.lutThumbs[entry.id],
+                selected = state.lutName == entry.name,
+                favourite = true,
+                onSelect = { viewModel.selectSavedLut(entry) },
+                onFavourite = { viewModel.toggleFavouriteLut(entry.id) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LutGrid(state: EditorUiState, viewModel: EditorViewModel, onImportLut: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            MonoLabel(
+                text = if (state.savedLuts.isEmpty()) "NO .CUBE FILES FOUND"
+                else "${state.savedLuts.size} LUTs AVAILABLE",
+                color = Pal.TextDim
+            )
+            Spacer(Modifier.weight(1f))
+            if (state.lut != null) {
+                PillChip("Remove", false, onClick = viewModel::clearLut)
+                Spacer(Modifier.width(6.dp))
+            }
+            PillChip("Import .cube", true, onClick = onImportLut)
+        }
+        Spacer(Modifier.height(8.dp))
+        if (state.savedLuts.isEmpty()) {
+            Text(
+                text = "Add 3D .cube LUTs from your device, or place files in Download/LUTs. They stay private to this device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Pal.TextDim
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(state.savedLuts, key = { it.id }) { entry ->
+                    LutCard(
+                        entry = entry,
+                        thumb = state.lutThumbs[entry.id],
+                        selected = state.lutName == entry.name,
+                        favourite = entry.id in state.favouriteLuts,
+                        onSelect = { viewModel.selectSavedLut(entry) },
+                        onFavourite = { viewModel.toggleFavouriteLut(entry.id) }
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun LookCard(
     look: Look,
-    thumbnail: android.graphics.Bitmap?,
+    thumb: Bitmap?,
     selected: Boolean,
-    favourite: Boolean = false,
-    onClick: () -> Unit,
-    onFavourite: (() -> Unit)? = null
+    favourite: Boolean,
+    onSelect: () -> Unit,
+    onFavourite: () -> Unit
 ) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(t.smallCorner)
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
-            .width(68.dp)
-            .clickable { onClick() },
-        horizontalAlignment = Alignment.CenterHorizontally
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Pal.Surface2)
+            .border(1.5.dp, if (selected) Pal.Accent else Pal.Line, shape)
+            .clickable { onSelect() }
+            .padding(6.dp)
     ) {
         Box(
-            modifier = Modifier
-                .size(60.dp)
-                .clip(shape)
-                .background(t.panelAlt)
-                .border(if (selected) 2.dp else 1.dp, if (selected) t.accent else t.line, shape)
+            Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Pal.Bg)
         ) {
-            if (thumbnail != null) {
-                val image = remember(thumbnail) { thumbnail.asImageBitmap() }
+            if (thumb != null) {
                 Image(
-                    bitmap = image,
+                    bitmap = thumb.asImageBitmap(),
                     contentDescription = look.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             }
+            FavouriteBadge(favourite, onFavourite, Modifier.align(Alignment.TopEnd).padding(4.dp))
             if (selected) {
                 Box(
                     Modifier
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(t.accent)
-                )
-            }
-            if (onFavourite != null) {
-                FavouriteBadge(
-                    favourite = favourite,
-                    onClick = onFavourite,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp)
-                )
+                        .clip(RoundedCornerShape(100))
+                        .background(Pal.Accent)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text("ON", style = MaterialTheme.typography.labelSmall, color = Pal.AccentInk, fontSize = 7.sp)
+                }
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = look.name,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) t.accent else t.textDim,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 8.sp
-        )
-    }
-}
-
-/** Small star toggle pinned to a card corner. Filled = favourited. */
-@Composable
-private fun FavouriteBadge(
-    favourite: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val t = LocalAnatej.current
-    val haptics = LocalHapticFeedback.current
-    Box(
-        modifier = modifier
-            .size(20.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.52f))
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = if (favourite) "★" else "☆",
+            text = look.name.uppercase(),
             style = MaterialTheme.typography.labelMedium,
-            color = if (favourite) t.accent else Color.White.copy(alpha = 0.82f),
-            fontSize = 12.sp
+            color = if (selected) Pal.Accent else Pal.Text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = look.note,
+            style = MaterialTheme.typography.bodySmall,
+            color = Pal.TextDim,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 10.5.sp,
+            lineHeight = 13.sp
         )
     }
 }
 
-/** A saved .cube rendered through the current frame, with the same affordances as LookCard. */
 @Composable
 private fun LutCard(
-    name: String,
-    thumbnail: android.graphics.Bitmap?,
+    entry: LutFileEntry,
+    thumb: Bitmap?,
     selected: Boolean,
     favourite: Boolean,
-    onClick: () -> Unit,
+    onSelect: () -> Unit,
     onFavourite: () -> Unit
 ) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(t.smallCorner)
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
-            .width(72.dp)
-            .clickable { onClick() },
-        horizontalAlignment = Alignment.CenterHorizontally
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Pal.Surface2)
+            .border(1.5.dp, if (selected) Pal.Accent else Pal.Line, shape)
+            .clickable { onSelect() }
+            .padding(6.dp)
     ) {
         Box(
-            modifier = Modifier
-                .size(60.dp)
-                .clip(shape)
-                .background(t.panelAlt)
-                .border(if (selected) 2.dp else 1.dp, if (selected) t.accent else t.line, shape)
+            Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Pal.Surface3)
         ) {
-            if (thumbnail != null) {
-                val image = remember(thumbnail) { thumbnail.asImageBitmap() }
+            if (thumb != null) {
                 Image(
-                    bitmap = image,
-                    contentDescription = name,
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = entry.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "CUBE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = t.textDim.copy(alpha = 0.6f),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 8.sp
-                    )
-                }
+                Text(
+                    text = "CUBE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Pal.TextDim,
+                    modifier = Modifier.align(Alignment.Center)
+                )
             }
+            FavouriteBadge(favourite, onFavourite, Modifier.align(Alignment.TopEnd).padding(4.dp))
             if (selected) {
                 Box(
                     Modifier
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(t.accent)
-                )
+                        .clip(RoundedCornerShape(100))
+                        .background(Pal.Accent)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text("ON", style = MaterialTheme.typography.labelSmall, color = Pal.AccentInk, fontSize = 7.sp)
+                }
             }
-            FavouriteBadge(
-                favourite = favourite,
-                onClick = onFavourite,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = entry.name.uppercase(),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) Pal.Accent else Pal.Text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun FavouriteBadge(favourite: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.5f))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = if (favourite) "★" else "☆",
+            color = if (favourite) Pal.Accent else Color.White.copy(alpha = 0.85f),
+            style = MaterialTheme.typography.titleMedium,
+            fontSize = 15.sp
+        )
+    }
+}
+
+// -------------------------------------------------------------------- Crop
+
+@Composable
+private fun CropPanel(state: EditorUiState, viewModel: EditorViewModel) {
+    val crop = state.crop
+    val lock = crop.aspectLock
+    val source = state.source
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        PanelHeader(
+            title = "Crop & straighten",
+            subtitle = "Drag the handles above, or drag inside the frame to move it."
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PillChip("Free", abs(lock) < 0.01f, onClick = { viewModel.setCropAspect(0f) })
+            PillChip("Orig", lock < -0.5f, onClick = { viewModel.setCropAspect(-1f) })
+            PillChip("1:1", abs(lock - 1f) < 0.02f, onClick = { viewModel.setCropAspect(1f) })
+            PillChip("4:5", abs(lock - 0.8f) < 0.02f, onClick = { viewModel.setCropAspect(0.8f) })
+            PillChip("2:3", abs(lock - 0.6667f) < 0.02f, onClick = { viewModel.setCropAspect(0.6667f) })
+            PillChip("3:2", abs(lock - 1.5f) < 0.02f, onClick = { viewModel.setCropAspect(1.5f) })
+            PillChip("4:3", abs(lock - 1.3333f) < 0.02f, onClick = { viewModel.setCropAspect(1.3333f) })
+            PillChip("16:9", abs(lock - 1.7778f) < 0.03f, onClick = { viewModel.setCropAspect(1.7778f) })
+            PillChip("9:16", abs(lock - 0.5625f) < 0.02f, onClick = { viewModel.setCropAspect(0.5625f) })
+        }
+        Spacer(Modifier.height(4.dp))
+        ValueSlider(
+            label = "Straighten",
+            value = crop.straighten,
+            range = -45f..45f,
+            onChange = viewModel::setCropStraighten,
+            format = { String.format(Locale.US, "%+.1f°", it) },
+            defaultValue = 0f
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnatejButton("Rotate 90°", viewModel::rotate90, Modifier.weight(1f), compact = true, filled = false)
+            AnatejButton("Flip", viewModel::flipHorizontal, Modifier.weight(1f), compact = true, filled = false)
+            AnatejButton("Reset", viewModel::resetCrop, Modifier.weight(1f), compact = true, filled = false)
+        }
+        if (source != null) {
+            Spacer(Modifier.height(6.dp))
+            MonoLabel(
+                "CROP ${(crop.width * source.width).roundToInt()} × ${(crop.height * source.height).roundToInt()}" +
+                    if (abs(crop.straighten) > 0.05f) " · STRAIGHTEN ${String.format(Locale.US, "%+.1f°", crop.straighten)}" else "",
+                Pal.TextDim
+            )
+        }
+    }
+}
+
+// -------------------------------------------------------------------- Square
+
+@Composable
+private fun SquarePanel(state: EditorUiState, viewModel: EditorViewModel) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        PanelHeader(
+            title = "Square Pic",
+            subtitle = "Fit the whole frame into a 1:1 post with styled bars.",
+            trailing = { AnatejSwitch(checked = state.squarePic, onCheckedChange = viewModel::setSquarePic) }
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillChip("Blur", state.squareBgStyle == SquareBgStyle.Blur, onClick = { viewModel.setSquareBgStyle(SquareBgStyle.Blur) })
+            PillChip("Black", state.squareBgStyle == SquareBgStyle.Black, onClick = { viewModel.setSquareBgStyle(SquareBgStyle.Black) })
+            PillChip("White", state.squareBgStyle == SquareBgStyle.White, onClick = { viewModel.setSquareBgStyle(SquareBgStyle.White) })
+        }
+        if (state.squareBgStyle == SquareBgStyle.Blur) {
+            Spacer(Modifier.height(2.dp))
+            ValueSlider(
+                label = "Background blur",
+                value = state.squareBlur,
+                range = 0.15f..1f,
+                onChange = viewModel::setSquareBlur,
+                format = { "${(((it - 0.15f) / 0.85f) * 100).roundToInt()}%" },
+                enabled = state.squarePic,
+                defaultValue = 0.75f
             )
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            text = name,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) t.accent else t.textDim,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 7.sp
-        )
-    }
-}
-
-@Composable
-private fun ZoomControls(
-    zoom: Float,
-    onZoomOut: () -> Unit,
-    onZoomIn: () -> Unit,
-    onReset: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(100)
-    val canOut = zoom > 1.001f
-    val canIn = zoom < 5.999f
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .background(Color.Black.copy(alpha = 0.46f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), shape),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clickable(enabled = canOut) { onZoomOut() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                "−",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (canOut) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.28f),
-                fontFamily = FontFamily.SansSerif
-            )
-        }
-        Box(
-            modifier = Modifier
-                .clip(shape)
-                .clickable { onReset() }
-                .padding(horizontal = 5.dp, vertical = 4.dp)
-        ) {
-            Text(
-                String.format(Locale.US, "%.1f×", zoom),
-                style = MaterialTheme.typography.labelSmall,
-                color = t.accent,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 8.sp
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clickable(enabled = canIn) { onZoomIn() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                "+",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (canIn) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.28f),
-                fontFamily = FontFamily.SansSerif
-            )
-        }
-    }
-}
-
-@Composable
-private fun PreviewChip(
-    text: String,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null
-) {
-    val t = LocalAnatej.current
-    val shape = RoundedCornerShape(100)
-    var base = modifier
-        .clip(shape)
-        .background(Color.Black.copy(alpha = 0.56f))
-        .border(
-            width = 1.dp,
-            color = if (active) t.accent.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.16f),
-            shape = shape
-        )
-    if (onClick != null) {
-        base = base.clickable { onClick() }
-    }
-    Row(
-        modifier = base.padding(horizontal = 9.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(if (active) t.accent else Color.White.copy(alpha = 0.5f))
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = text.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) t.accent else Color.White.copy(alpha = 0.82f),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 8.sp
+            text = "The full photo stays sharp in the centre while the matching fill softens the empty sides. Export bakes the square.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Pal.TextDim
         )
     }
 }
 
 private fun signedPercent(value: Float): String {
-    val rounded = (value * 100).roundToInt()
-    return when {
-        rounded > 0 -> "+$rounded%"
-        else -> "$rounded%"
-    }
+    val n = (value * 100).roundToInt()
+    return if (n > 0) "+$n%" else "$n%"
 }
 
 private fun percent(value: Float): String = "${(value * 100).roundToInt()}%"

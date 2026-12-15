@@ -1,23 +1,12 @@
 package com.anatej.photo.data
 
 import android.content.Context
-import com.anatej.photo.ui.theme.DesignMode
 
-/**
- * Small, dependency-free preference store. Everything is local; there is no sync layer.
- */
+/** Small local preference store. No sync, no accounts, no network. */
 class SettingsStore(context: Context) {
 
     private val prefs = context.applicationContext
         .getSharedPreferences("anatej.settings", Context.MODE_PRIVATE)
-
-    var designMode: DesignMode
-        get() = runCatching {
-            DesignMode.valueOf(
-                prefs.getString(KEY_DESIGN, DesignMode.Signature.name) ?: DesignMode.Signature.name
-            )
-        }.getOrDefault(DesignMode.Signature)
-        set(value) = prefs.edit().putString(KEY_DESIGN, value.name).apply()
 
     var scanOnImport: Boolean
         get() = prefs.getBoolean(KEY_SCAN_ON_IMPORT, true)
@@ -39,20 +28,35 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_PRESERVE_EXIF, true)
         set(value) = prefs.edit().putBoolean(KEY_PRESERVE_EXIF, value).apply()
 
+    var exportFormat: String
+        get() = prefs.getString(KEY_EXPORT_FORMAT, "JPEG") ?: "JPEG"
+        set(value) = prefs.edit().putString(KEY_EXPORT_FORMAT, when (value) { "PNG" -> "PNG"; "UltraHDR" -> "UltraHDR"; else -> "JPEG" }).apply()
+
+    var exportMaxDim: Int
+        get() = prefs.getInt(KEY_EXPORT_MAX_DIM, 3000).coerceIn(1080, 4096)
+        set(value) = prefs.edit().putInt(KEY_EXPORT_MAX_DIM, value.coerceIn(1080, 4096)).apply()
+
+    var watermarkEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WATERMARK_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_WATERMARK_ENABLED, value).apply()
+
+    var watermarkText: String
+        get() = prefs.getString(KEY_WATERMARK_TEXT, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_WATERMARK_TEXT, value.take(48)).apply()
+
     var favouriteLooks: Set<String>
         get() = prefs.getStringSet(KEY_FAVOURITE_LOOKS, emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet(KEY_FAVOURITE_LOOKS, value).apply()
+        set(value) = prefs.edit().putStringSet(KEY_FAVOURITE_LOOKS, HashSet(value)).apply()
 
     var favouriteLuts: Set<String>
         get() = prefs.getStringSet(KEY_FAVOURITE_LUTS, emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet(KEY_FAVOURITE_LUTS, value).apply()
+        set(value) = prefs.edit().putStringSet(KEY_FAVOURITE_LUTS, HashSet(value)).apply()
 
     fun restoreDefaults() {
         prefs.edit().clear().apply()
     }
 
     private companion object {
-        const val KEY_DESIGN = "design_mode"
         const val KEY_SCAN_ON_IMPORT = "scan_on_import"
         const val KEY_SUBJECT_MASK = "subject_masking"
         const val KEY_EXPORT_QUALITY = "export_quality"
@@ -60,5 +64,9 @@ class SettingsStore(context: Context) {
         const val KEY_PRESERVE_EXIF = "preserve_exif"
         const val KEY_FAVOURITE_LOOKS = "favourite_looks"
         const val KEY_FAVOURITE_LUTS = "favourite_luts"
+        const val KEY_EXPORT_FORMAT = "export_format"
+        const val KEY_EXPORT_MAX_DIM = "export_max_dim"
+        const val KEY_WATERMARK_ENABLED = "watermark_enabled"
+        const val KEY_WATERMARK_TEXT = "watermark_text"
     }
 }
