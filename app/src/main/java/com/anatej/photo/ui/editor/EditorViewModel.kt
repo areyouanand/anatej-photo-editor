@@ -1,12 +1,19 @@
 package com.anatej.photo.ui.editor
 
+import androidx.core.net.toUri
+import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 import android.app.Application
+import com.anatej.photo.model.StudioRecipe
+import android.util.Size
+import com.anatej.photo.engine.StudioEffects
+import kotlinx.coroutines.CancellationException
 import android.content.Intent
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
@@ -74,6 +81,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val packageName = application.packageName
     private val segmenter = SubjectSegmenter()
     private val depthEstimator = DepthEstimator(application)
+    private var importedSize: Size? = null
+    fun originalSize(): Size? = importedSize?.let {
+        if (orientation and 1 == 0) it else Size(it.height, it.width)
+    }
     private var sourceExif: Map<String, String> = emptyMap()
 
     // Untouched decoded photo and its mask/analysis. Orientation is kept as edit state
@@ -88,7 +99,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val redoStack = ArrayDeque<EditSnapshot>()
     private var lastHistoryKey: String? = null
     private var lastHistoryAt = 0L
-    private var lastLookId: String? = null
 
     private var loadJob: Job? = null
     private var maskJob: Job? = null
@@ -124,12 +134,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     // ---------------------------------------------------------------- loading
 
     fun loadPhoto(uri: Uri, scan: Boolean = true, subjectMasking: Boolean = true) {
-        openPhoto(uri, scan, subjectMasking, null)
+        openPhoto(uri, scan, subjectMasking, projectStore.find(uri.toString()))
     }
 
     fun resumeSession() {
         val saved = projectStore.loadSession() ?: return
-        val uri = runCatching { Uri.parse(saved.uri) }.getOrNull() ?: return
+        val uri = runCatching { saved.uri.toUri() }.getOrNull() ?: return
         openPhoto(uri, true, true, saved)
     }
 
@@ -139,6 +149,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         subjectMasking: Boolean,
         restore: ProjectStore.SavedSession?
     ) {
+        flushDraft()
         loadJob?.cancel()
         maskJob?.cancel()
         depthJob?.cancel()
@@ -152,7 +163,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         undoStack.clear()
         redoStack.clear()
         lastHistoryKey = null
-        lastLookId = null
         sourceGeneration++
         orientation = 0
         currentUriString = uri.toString()
@@ -189,7 +199,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
             val loaded = runCatching { withContext(Dispatchers.IO) { decode(uri) } }
             loaded.onFailure { error ->
-                if (restore != null) projectStore.clearSession()
+                if (error is CancellationException) throw error
+                if (!kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!.isActive) return@launch
                 _state.update {
                     it.copy(
                         loading = false,
@@ -204,6 +215,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             baseMask = null
             baseAnalysis = null
             sourceExif = photo.exif
+            importedSize = photo.originalSize
 
             val analysis = if (scan) {
                 runCatching {
@@ -217,7 +229,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.Default) { buildOriented(photo.bitmap, orientation) }
             }
             val startAnalysis = if (analysis == null) null else transformAnalysis(analysis, orientation)
-            val restoredLut = if (restore?.hasLut == true) {
+            val restoredLut = if (restore?.lutKey != null) {
+                withContext(Dispatchers.IO) { projectStore.loadLut(restore) }
+            } else if (restore?.hasLut == true) {
                 val file = File(File(filesDir, "luts"), "active.cube")
                 if (file.exists()) runCatching { CubeLutParser.parse(file.readText(), restore.lutName ?: "Saved LUT") }.getOrNull() else null
             } else null
@@ -230,6 +244,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         photoName = restore.photoName.ifBlank { photo.name },
                         analysis = startAnalysis,
                         adjustments = restore.adjustments,
+                        studio = restore.studio,
                         look = restoredLook,
                         lookStrength = restore.lookStrength,
                         light = restore.light,
@@ -248,7 +263,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         maskScanning = subjectMasking,
                         error = null,
                         unsavedChanges = false,
-                        message = "Session restored"
+                        message = null
                     )
                 }
             } else {
@@ -257,6 +272,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         source = startSource,
                         photoName = photo.name,
                         analysis = startAnalysis,
+                        studio = com.anatej.photo.model.StudioRecipe(),
+                        lut = null, lutName = null, lutStrength = 1f,
                         adjustments = Adjustments.Neutral,
                         look = Looks.Original,
                         lookStrength = 1f,
@@ -273,7 +290,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         maskScanning = subjectMasking,
                         error = null,
                         unsavedChanges = false,
-                        message = if (scan) "Photo loaded and scanned" else "Photo loaded"
+                        message = null
                     )
                 }
             }
@@ -291,16 +308,35 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun resumeProject(saved: ProjectStore.SavedSession) {
+        openPhoto(saved.uri.toUri(), settingsStore.scanOnImport, settingsStore.subjectMasking, saved)
+    }
+
     private fun scheduleSessionSave() {
-        val uri = currentUriString ?: return
         if (_state.value.source == null) return
         sessionJob?.cancel()
         sessionJob = viewModelScope.launch {
             delay(450)
-            val st = _state.value
-            if (st.source == null) return@launch
-            projectStore.saveSession(
-                ProjectStore.SavedSession(
+            persistCurrent()
+        }
+    }
+
+    fun flushDraft() {
+        sessionJob?.cancel()
+        persistCurrent()
+    }
+
+    private fun persistCurrent() {
+        val session = currentSession() ?: return
+        projectStore.saveSession(session)
+        _state.update { it.copy(hasSavedSession = true, savedSessionName = session.photoName) }
+    }
+
+    fun currentSession(): ProjectStore.SavedSession? {
+        val uri = currentUriString ?: return null
+        val st = _state.value
+        if (st.source == null) return null
+        return ProjectStore.SavedSession(
                     uri = uri,
                     photoName = st.photoName,
                     adjustments = st.adjustments,
@@ -316,20 +352,60 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     hsl = st.hsl,
                     lutName = st.lutName,
                     lutStrength = st.lutStrength,
+                    studio = st.studio,
+                    lutKey = projectStore.cacheLut(st.lut),
                     hasLut = st.lut != null
                 )
-            )
-            _state.update { it.copy(hasSavedSession = true, savedSessionName = st.photoName) }
-        }
     }
 
+    var copiedSession: ProjectStore.SavedSession? = null
+    fun historyLabels() = undoStack.map { it.label }.reversed()
+    fun pasteSession(s: ProjectStore.SavedSession) {
+        record("paste", force = true, label = "Apply edits")
+        applySnapshot(snapshot().copy(
+            adjustments = s.adjustments, lookId = s.lookId, lookStrength = s.lookStrength,
+            light = s.light, crop = s.crop, squarePic = s.squarePic, orientation = s.orientation,
+            squareBlur = s.squareBlur, squareBgStyle = s.squareBgStyle,
+            lut = projectStore.loadLut(s), lutName = s.lutName, lutStrength = s.lutStrength,
+            curve = s.curve, hsl = s.hsl, studio = s.studio
+        ))
+    }
     private fun rebuildThumbs(source: Bitmap) {
         thumbJob?.cancel()
         val generation = ++thumbGeneration
         thumbJob = viewModelScope.launch(Dispatchers.Default) {
-            val thumbs = runCatching { buildThumbs(source) }.getOrDefault(emptyMap())
-            if (generation == thumbGeneration && _state.value.source === source) {
-                _state.update { it.copy(thumbs = thumbs) }
+            // Reduce the source once, then deliver the first row without waiting for the full catalog.
+            val ratio = minOf(1f, THUMB_DIM.toFloat() / max(source.width, source.height))
+            val small = source.scale(
+                (source.width * ratio).roundToInt().coerceAtLeast(1),
+                (source.height * ratio).roundToInt().coerceAtLeast(1), true
+            )
+            try {
+                val current = _state.value.look
+                val series = if (current.id == Looks.Original.id) com.anatej.photo.model.LookSeries.Cinema else current.series
+                val ordered = Looks.all.sortedBy { it.series != series }
+                val thumbs = linkedMapOf<String, Bitmap>()
+                for ((index, look) in ordered.withIndex()) {
+                    kotlinx.coroutines.yield()
+                    if (generation != thumbGeneration || _state.value.source !== source) return@launch
+                    val preview = runCatching {
+                        PhotoRenderer.render(
+                            source = small, adjustments = Adjustments.Neutral,
+                            look = look, lookStrength = 1f, light = PortraitLight(enabled = false),
+                            maxDim = THUMB_DIM
+                        )
+                    }.getOrNull()
+                    if (preview != null) thumbs[look.id] = preview
+                    if (index == 1 || index % 6 == 5 || index == ordered.lastIndex) {
+                        val ready = thumbs.toMap()
+                        _state.update { state ->
+                            if (generation == thumbGeneration && state.source === source) state.copy(thumbs = ready)
+                            else state
+                        }
+                    }
+                }
+            } finally {
+                if (small !== source) small.recycle()
             }
         }
     }
@@ -598,7 +674,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         squareBlur = _state.value.squareBlur,
         squareBgStyle = _state.value.squareBgStyle,
         curve = _state.value.curve,
-        hsl = _state.value.hsl
+        hsl = _state.value.hsl,
+        studio = _state.value.studio
     )
 
     private fun applySnapshot(snapshot: EditSnapshot) {
@@ -620,6 +697,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 squareBgStyle = snapshot.squareBgStyle,
                 curve = snapshot.curve,
                 hsl = snapshot.hsl,
+                studio = snapshot.studio,
                 unsavedChanges = true
             )
         }
@@ -681,7 +759,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun autoWhiteBalance() {
         val src = baseSource ?: return
         val pixels = IntArray(64 * 64)
-        val proxy = Bitmap.createScaledBitmap(src, 64, 64, true)
+        val proxy = src.scale(64, 64, true)
         proxy.getPixels(pixels, 0, 64, 0, 0, 64, 64)
         if (proxy !== src) proxy.recycle()
         var sr = 0.0; var sg = 0.0; var sb = 0.0
@@ -725,29 +803,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setLook(look: Look) {
         val current = _state.value
-        if (current.look.id == look.id && look.id == Looks.Original.id) return
+        if (current.look.id == look.id) return
         record("look", force = true)
-        var reverted = false
         _state.update { state ->
-            if (look.id != Looks.Original.id && state.look.id == look.id) {
-                reverted = true
-                val previous = lastLookId?.let { Looks.byId[it] }
-                    ?.takeIf { it.id != look.id }
-                    ?: Looks.Original
-                lastLookId = null
-                state.copy(
-                    look = previous,
-                    lookStrength = if (previous.id == Looks.Original.id) 1f else state.lookStrength
-                )
-            } else {
-                if (state.look.id != look.id) lastLookId = state.look.id
-                state.copy(
-                    look = look,
-                    lookStrength = if (look.id == Looks.Original.id) 1f else state.lookStrength
-                )
-            }
+            state.copy(
+                look = look,
+                lookStrength = if (look.id == Looks.Original.id) 1f else state.lookStrength
+            )
         }
-        if (reverted) _state.update { it.copy(message = "Look disabled") }
         scheduleBlurOverlay()
     }
 
@@ -960,8 +1023,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         scheduleBlurOverlay()
     }
 
+    fun setStudio(value: StudioRecipe) {
+        if (_state.value.studio == value) return
+        record("studio")
+        _state.update { it.copy(studio = value) }
+        scheduleLutPreview()
+    }
+
     fun resetAll() {
         record("reset-all", force = true)
+        _state.update { it.copy(studio = StudioRecipe()) }
         val hadOrientation = orientation != 0
         orientation = 0
         _state.update {
@@ -1205,18 +1276,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun scheduleLutPreview() {
         val snapshot = _state.value
         val source = snapshot.source
-        val gpuLutPath = GpuLut.isSupported && snapshot.lut != null &&
+        val gpuLutPath = snapshot.studio.isNeutral && GpuLut.isSupported && snapshot.lut != null &&
             !snapshot.light.enabled &&
             snapshot.curve.isIdentity &&
             snapshot.hsl.isIdentity &&
             snapshot.adjustments.skinSmooth <= 0.01f
         val needBake = source != null && (
+            !snapshot.studio.isNeutral ||
             !snapshot.curve.isIdentity ||
                 !snapshot.hsl.isIdentity ||
                 snapshot.adjustments.skinSmooth > 0.01f ||
                 (snapshot.lut != null && !gpuLutPath)
             )
         if (!needBake) {
+            previewGeneration++
+            lutJob?.cancel()
             if (snapshot.lutPreview != null) {
                 _state.update { it.copy(lutPreview = null) }
                 scheduleRelightOverlay()
@@ -1229,7 +1303,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             delay(80)
             val preview = withContext(Dispatchers.Default) {
                 PhotoRenderer.render(
-                    source = source!!,
+                    source = source,
                     adjustments = Adjustments(skinSmooth = snapshot.adjustments.skinSmooth),
                     look = Looks.Original,
                     lookStrength = 1f,
@@ -1239,6 +1313,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     lutStrength = snapshot.lutStrength,
                     subjectMask = snapshot.subjectMask,
                     bakeEffects = false,
+                    studio = snapshot.studio,
                     curve = snapshot.curve,
                     hsl = snapshot.hsl
                 )
@@ -1318,107 +1393,103 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---------------------------------------------------------------- export & share
 
-    fun export() {
-        val snapshot = _state.value
-        val source = snapshot.source ?: return
-        if (snapshot.saving || snapshot.sharing) return
+    fun export() = startOutput(null)
+
+    fun exportWithResult(onSaved: (Uri) -> Unit) = startOutput(null, onSaved)
+
+    fun share(onReady: (Uri) -> Unit) = startOutput(onReady)
+
+    private fun startOutput(onReady: ((Uri) -> Unit)?, onSaved: ((Uri) -> Unit)? = null) {
+        val recipe = _state.value
+        val source = recipe.source ?: return
+        if (recipe.saving || recipe.sharing || recipe.batchProgress != null) return
+        val uri = currentUriString?.toUri() ?: return
+        val revision = snapshot()
+        val document = baseSource
+        val exif = sourceExif
+        val options = outputOptions()
+        val longest = max(source.width, source.height)
+        val reload = originalSize()?.let { max(it.width, it.height) > longest } == true &&
+            (options.limit == 0 || options.limit > longest)
         viewModelScope.launch {
-            _state.update { it.copy(saving = true) }
+            _state.update { it.copy(saving = onReady == null, sharing = onReady != null) }
             val outcome = runCatching {
-                val rendered = withContext(Dispatchers.Default) {
-                    PhotoRenderer.render(
-                        source = source,
-                        adjustments = snapshot.adjustments,
-                        look = snapshot.look,
-                        lookStrength = snapshot.lookStrength,
-                        light = snapshot.light,
-                        maxDim = settingsStore.exportMaxDim,
-                        lut = snapshot.lut,
-                        lutStrength = snapshot.lutStrength,
-                        subjectMask = snapshot.subjectMask,
-                        relightNormals = snapshot.relightNormals,
-                        curve = snapshot.curve,
-                        hsl = snapshot.hsl
-                    )
-                }
-                try {
-                    val cropped = cropBitmap(rendered, snapshot.crop)
-                    val squared = if (snapshot.squarePic) {
-                        padToSquare(cropped, snapshot.squareBgStyle, snapshot.squareBlur)
-                    } else cropped
-                    val finalBitmap = applyWatermark(squared)
-                    withContext(Dispatchers.IO) { saveToGallery(finalBitmap) }
-                    if (finalBitmap !== squared) finalBitmap.recycle()
-                    if (squared !== cropped) squared.recycle()
-                    if (cropped !== rendered) cropped.recycle()
-                } finally {
-                    rendered.recycle()
+                withContext(Dispatchers.Default) {
+                    var input = source
+                    try {
+                        if (reload) {
+                            val decoded = withContext(Dispatchers.IO) { decode(uri, options.limit) }.bitmap
+                            input = buildOriented(decoded, revision.orientation)
+                            if (input !== decoded) decoded.recycle()
+                        }
+                        renderOutput(input, recipe, options, exif, onReady != null)
+                    } finally {
+                        if (input !== source) input.recycle()
+                    }
                 }
             }
+            if (document !== baseSource) return@launch
+            val unchanged = revision == snapshot()
             _state.update {
                 it.copy(
-                    saving = false,
-                    unsavedChanges = if (outcome.isSuccess) false else it.unsavedChanges,
-                    message = outcome.fold(
-                        onSuccess = { "Saved to Pictures/Anatej" },
-                        onFailure = { error -> "Export failed: ${error.message}" }
-                    )
+                    saving = false, sharing = false,
+                    unsavedChanges = if (outcome.isSuccess && onReady == null && unchanged) false else it.unsavedChanges,
+                    message = when {
+                        outcome.exceptionOrNull() is OutOfMemoryError -> "Insufficient memory. Choose a smaller export size."
+                        outcome.isFailure -> "Output failed: " + outcome.exceptionOrNull()?.message
+                        onReady != null -> null
+                        unchanged -> "Saved to Pictures/Anatej"
+                        else -> "Saved earlier edit. New changes remain in your draft."
+                    }
                 )
             }
+            outcome.getOrNull()?.let { (onReady ?: onSaved)?.invoke(it) }
         }
     }
 
-    fun share(onReady: (Uri) -> Unit) {
-        val snapshot = _state.value
-        val source = snapshot.source ?: return
-        if (snapshot.sharing || snapshot.saving) return
-        viewModelScope.launch {
-            _state.update { it.copy(sharing = true) }
-            val outcome = runCatching {
-                val rendered = withContext(Dispatchers.Default) {
-                    PhotoRenderer.render(
-                        source = source,
-                        adjustments = snapshot.adjustments,
-                        look = snapshot.look,
-                        lookStrength = snapshot.lookStrength,
-                        light = snapshot.light,
-                        maxDim = settingsStore.exportMaxDim,
-                        lut = snapshot.lut,
-                        lutStrength = snapshot.lutStrength,
-                        subjectMask = snapshot.subjectMask,
-                        relightNormals = snapshot.relightNormals,
-                        curve = snapshot.curve,
-                        hsl = snapshot.hsl
-                    )
-                }
-                try {
-                    val cropped = cropBitmap(rendered, snapshot.crop)
-                    val squared = if (snapshot.squarePic) {
-                        padToSquare(cropped, snapshot.squareBgStyle, snapshot.squareBlur)
-                    } else cropped
-                    val finalBitmap = applyWatermark(squared)
-                    val shareUri = withContext(Dispatchers.IO) { saveToShareCache(finalBitmap) }
-                    if (finalBitmap !== squared) finalBitmap.recycle()
-                    if (squared !== cropped) squared.recycle()
-                    if (cropped !== rendered) cropped.recycle()
-                    shareUri
-                } finally {
-                    rendered.recycle()
+    private data class OutputOptions(
+        val limit: Int, val format: String, val quality: Int, val preserveExif: Boolean, val watermark: String
+    )
+
+    private fun outputOptions() = with(settingsStore) {
+        OutputOptions(exportMaxDim, exportFormat, exportQuality, preserveExif,
+            if (watermarkEnabled) watermarkText.trim() else "")
+    }
+
+    /** Caller owns input and any analysis images. All intermediates here are private. */
+    private suspend fun renderOutput(
+        input: Bitmap, recipe: EditorUiState, options: OutputOptions,
+        exif: Map<String, String>, share: Boolean
+    ): Uri {
+        var output = PhotoRenderer.render(
+            source = input, adjustments = recipe.adjustments, look = recipe.look,
+            lookStrength = recipe.lookStrength, light = recipe.light, maxDim = options.limit,
+            lut = recipe.lut, lutStrength = recipe.lutStrength,
+            subjectMask = recipe.subjectMask, relightNormals = recipe.relightNormals,
+            curve = recipe.curve, hsl = recipe.hsl, studio = recipe.studio
+        )
+        fun replace(next: Bitmap) {
+            if (next !== output) output.recycle()
+            output = next
+        }
+        try {
+            replace(cropBitmap(output, recipe.crop))
+            if (recipe.squarePic) replace(padToSquare(output, recipe.squareBgStyle, recipe.squareBlur))
+            replace(StudioEffects.frame(output, recipe.studio))
+            replace(applyWatermark(output, options.watermark))
+            return withContext(Dispatchers.IO) {
+                if (share) saveToShareCache(output, exif, options) else {
+                    saveToGallery(output, exif, options)
                 }
             }
-            _state.update {
-                it.copy(
-                    sharing = false,
-                    message = outcome.exceptionOrNull()?.let { err -> "Share failed: ${err.message}" }
-                )
-            }
-            outcome.getOrNull()?.let(onReady)
+        } finally {
+            output.recycle()
         }
     }
 
     // ---------------------------------------------------------------- decode / encode
 
-    private fun decode(uri: Uri): LoadedPhoto {
+    private fun decode(uri: Uri, limit: Int = MAX_DECODE_DIM): LoadedPhoto {
         val exifMap = LinkedHashMap<String, String>()
         runCatching {
             resolver.openInputStream(uri)?.use { stream ->
@@ -1430,20 +1501,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val source = ImageDecoder.createSource(resolver, uri)
-        val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            val longest = max(info.size.width, info.size.height)
-            if (longest > MAX_DECODE_DIM) {
-                val scale = MAX_DECODE_DIM.toFloat() / longest
-                decoder.setTargetSize(
-                    (info.size.width * scale).roundToInt().coerceAtLeast(1),
-                    (info.size.height * scale).roundToInt().coerceAtLeast(1)
-                )
-            }
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.isMutableRequired = false
-        }
+        var originalSize: Size? = null
         val name = queryDisplayName(uri) ?: "Untitled frame"
-        return LoadedPhoto(bitmap, name.take(48), exifMap)
+        val bitmap = try {
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                originalSize = info.size
+                val longest = max(info.size.width, info.size.height)
+                if (limit > 0 && longest > limit) {
+                    val scale = limit.toFloat() / longest
+                    decoder.setTargetSize(
+                        (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                        (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                    )
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (failure: ImageDecoder.DecodeException) {
+            // Some RAW containers expose only an embedded JPEG through Android.
+            val ext = name.substringAfterLast('.').lowercase()
+            if (ext !in setOf("dng", "raf", "cr2", "nef", "arw", "orf", "rw2", "pef")) throw failure
+            originalSize = null
+            resolver.openInputStream(uri)?.use { ExifInterface(it).thumbnailBitmap }
+                ?: error("No compatible RAW preview found. Import a developed JPEG or PNG.")
+        }
+        val label = if (originalSize == null) "Embedded preview · " + name.take(28) else name.take(48)
+        return LoadedPhoto(bitmap, label, exifMap, originalSize ?: Size(bitmap.width, bitmap.height))
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -1454,21 +1536,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }.getOrNull()
         if (!fromProvider.isNullOrBlank()) return fromProvider
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-    }
-
-    private fun buildThumbs(source: Bitmap): Map<String, Bitmap> {
-        val map = LinkedHashMap<String, Bitmap>(Looks.all.size)
-        for (look in Looks.all) {
-            map[look.id] = PhotoRenderer.render(
-                source = source,
-                adjustments = Adjustments.Neutral,
-                look = look,
-                lookStrength = 1f,
-                light = PortraitLight(enabled = false),
-                maxDim = THUMB_DIM
-            )
-        }
-        return map
     }
 
     private fun cropBitmap(source: Bitmap, crop: CropRect): Bitmap {
@@ -1484,7 +1551,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (kotlin.math.abs(crop.straighten) <= 0.05f) {
             return Bitmap.createBitmap(source, left, top, outW, outH)
         }
-        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(out)
         val cx = left + outW * 0.5f
         val cy = top + outH * 0.5f
@@ -1510,13 +1577,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     ): Bitmap {
         val side = maxOf(source.width, source.height)
         if (side == 0 || (source.width == side && source.height == side)) return source
-        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(out)
         when (bgStyle) {
             SquareBgStyle.Black -> c.drawColor(android.graphics.Color.BLACK)
             SquareBgStyle.White -> c.drawColor(android.graphics.Color.WHITE)
             SquareBgStyle.Blur -> {
-                val cover = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                val cover = createBitmap(side, side, Bitmap.Config.ARGB_8888)
                 val coverScale = maxOf(side.toFloat() / source.width, side.toFloat() / source.height)
                 val cw = source.width * coverScale
                 val ch = source.height * coverScale
@@ -1530,7 +1597,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val b2 = RelightMap.blurredCopy(b1, sampleDim)
                 val blurred = RelightMap.blurredCopy(b2, sampleDim)
                 b1.recycle(); b2.recycle()
-                val stretched = Bitmap.createScaledBitmap(blurred, side, side, true)
+                val stretched = blurred.scale(side, side, true)
                 c.drawBitmap(stretched, 0f, 0f, null)
                 if (stretched !== blurred) stretched.recycle()
                 blurred.recycle()
@@ -1545,9 +1612,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return out
     }
 
-    private fun applyWatermark(bitmap: Bitmap): Bitmap {
-        if (!settingsStore.watermarkEnabled) return bitmap
-        val text = settingsStore.watermarkText.trim()
+    private fun applyWatermark(bitmap: Bitmap, text: String): Bitmap {
         if (text.isBlank()) return bitmap
         val copy = if (bitmap.isMutable) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = android.graphics.Canvas(copy)
@@ -1558,14 +1623,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             setShadowLayer(4f, 0f, 2f, android.graphics.Color.argb(160, 0, 0, 0))
         }
         val margin = copy.width * 0.025f
+        val available = (copy.width - 2 * margin).coerceAtLeast(1f)
+        val measured = paint.measureText(text)
+        if (measured > available) paint.textSize *= available / measured
         val w = paint.measureText(text)
         canvas.drawText(text, copy.width - margin - w, copy.height - margin, paint)
         return copy
     }
 
-    private fun saveToGallery(bitmap: Bitmap) {
+    private fun saveToGallery(bitmap: Bitmap, sourceExif: Map<String, String>, options: OutputOptions): Uri {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val formatPref = settingsStore.exportFormat
+        val formatPref = options.format
         val isPng = formatPref == "PNG"
         val isUltra = formatPref == "UltraHDR"
         val ext = if (isPng) "png" else "jpg"
@@ -1582,13 +1650,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val stream = resolver.openOutputStream(uri) ?: error("No output stream")
             stream.use { output ->
                 val ok = when {
-                    isPng -> bitmap.compress(Bitmap.CompressFormat.PNG, settingsStore.exportQuality, output)
-                    isUltra && UltraHdr.isSupported -> UltraHdr.encode(bitmap, settingsStore.exportQuality, output)
-                    else -> bitmap.compress(Bitmap.CompressFormat.JPEG, settingsStore.exportQuality, output)
+                    isPng -> bitmap.compress(Bitmap.CompressFormat.PNG, options.quality, output)
+                    isUltra && UltraHdr.isSupported -> UltraHdr.encode(bitmap, options.quality, output)
+                    else -> bitmap.compress(Bitmap.CompressFormat.JPEG, options.quality, output)
                 }
                 if (!ok) error("Image encoder failed")
             }
-            if (settingsStore.preserveExif && sourceExif.isNotEmpty() && !(isUltra && UltraHdr.isSupported)) {
+            if (options.preserveExif && sourceExif.isNotEmpty() && !(isUltra && UltraHdr.isSupported)) {
                 runCatching {
                     resolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                         val exif = ExifInterface(pfd.fileDescriptor)
@@ -1599,24 +1667,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            check(resolver.update(uri, done, null, null) > 0) { "Could not publish photo" }
+            return uri
         } catch (t: Throwable) {
             resolver.delete(uri, null, null)
             throw t
         }
-        val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-        resolver.update(uri, done, null, null)
     }
 
-    private fun saveToShareCache(bitmap: Bitmap): Uri {
+    private fun saveToShareCache(bitmap: Bitmap, sourceExif: Map<String, String>, options: OutputOptions): Uri {
         val dir = File(cacheDir, "shared").apply { mkdirs() }
-        val file = File(dir, "Anatej_Share.jpg")
-        val ultra = settingsStore.exportFormat == "UltraHDR" && UltraHdr.isSupported
+        val file = File.createTempFile("Anatej_", ".jpg", dir)
+        val ultra = options.format == "UltraHDR" && UltraHdr.isSupported
         file.outputStream().use { output ->
-            val ok = if (ultra) UltraHdr.encode(bitmap, settingsStore.exportQuality, output)
-            else bitmap.compress(Bitmap.CompressFormat.JPEG, settingsStore.exportQuality, output)
+            val ok = if (ultra) UltraHdr.encode(bitmap, options.quality, output)
+            else bitmap.compress(Bitmap.CompressFormat.JPEG, options.quality, output)
             if (!ok) error("JPEG encoder failed")
         }
-        if (settingsStore.preserveExif && sourceExif.isNotEmpty() && !ultra) {
+        if (options.preserveExif && sourceExif.isNotEmpty() && !ultra) {
             runCatching {
                 val exif = ExifInterface(file)
                 for ((tag, value) in sourceExif) exif.setAttribute(tag, value)
@@ -1628,7 +1697,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return FileProvider.getUriForFile(getApplication(), "$packageName.fileprovider", file)
     }
 
-    fun savePreset(name: String) {
+    fun savePreset(name: String, includeLight: Boolean = true, includeStudio: Boolean = true) {
         val clean = name.trim().take(32)
         if (clean.isBlank()) return
         val st = _state.value
@@ -1638,7 +1707,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             adjustments = st.adjustments,
             lookId = st.look.id,
             lookStrength = st.lookStrength,
-            light = st.light,
+            light = if (includeLight) st.light else PortraitLight(),
+            studio = if (includeStudio) st.studio.copy(dabs = emptyList(), brush = 0f) else StudioRecipe(),
             curve = st.curve,
             hsl = st.hsl
         )
@@ -1658,6 +1728,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 light = preset.light,
                 curve = preset.curve,
                 hsl = preset.hsl,
+                studio = preset.studio.copy(dabs = it.studio.dabs, brush = it.studio.brush),
                 message = "Preset · ${preset.name}"
             )
         }
@@ -1683,10 +1754,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun discardSession() {
+
         loadJob?.cancel(); maskJob?.cancel(); depthJob?.cancel(); lutJob?.cancel()
         overlayJob?.cancel(); blurJob?.cancel(); squareJob?.cancel()
         lutThumbJob?.cancel(); thumbJob?.cancel(); sessionJob?.cancel()
-        projectStore.clearSession()
+        currentUriString?.let(projectStore::clearSession)
         orientation = 0
         currentUriString = null
         baseSource = null; baseMask = null; baseAnalysis = null; depthMap = null
@@ -1703,48 +1775,73 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun batchExport(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        val recipe = _state.value
+    private var retryAction: (() -> Unit)? = null
+
+    fun retryBatch() { retryAction?.invoke() }
+
+    fun batchExport(uris: List<Uri>, groups: Set<String>) {
+        val current = _state.value
+        if (uris.isEmpty() || current.batchProgress != null || current.saving || current.sharing) return
+        val recipe = current.forBatch(groups)
+        val rotation = if ("Frame" in groups) orientation else 0
+        runBatch(uris, recipe, rotation)
+    }
+
+    private fun runBatch(uris: List<Uri>, recipe: EditorUiState, rotation: Int) {
+        if (_state.value.batchProgress != null || _state.value.saving || _state.value.sharing) return
+        retryAction = null
+        val options = outputOptions()
         viewModelScope.launch {
+            val failed = mutableListOf<Uri>()
             var done = 0
+            var skipped = 0
             for ((index, uri) in uris.withIndex()) {
-                _state.update { it.copy(batchProgress = "Exporting ${index + 1} / ${uris.size}") }
-                runCatching {
-                    val photo = withContext(Dispatchers.IO) { decode(uri) }
-                    val rendered = withContext(Dispatchers.Default) {
-                        PhotoRenderer.render(
-                            source = photo.bitmap,
-                            adjustments = recipe.adjustments,
-                            look = recipe.look,
-                            lookStrength = recipe.lookStrength,
-                            light = recipe.light,
-                            maxDim = settingsStore.exportMaxDim,
-                            lut = recipe.lut,
-                            lutStrength = recipe.lutStrength,
-                            subjectMask = recipe.subjectMask,
-                            relightNormals = recipe.relightNormals,
-                            curve = recipe.curve,
-                            hsl = recipe.hsl
-                        )
+                _state.update { it.copy(batchProgress = "Exporting " + (index + 1) + " / " + uris.size) }
+                try {
+                    val missingMask = withContext(Dispatchers.Default) {
+                        val photo = withContext(Dispatchers.IO) { decode(uri, options.limit) }
+                        val source = buildOriented(photo.bitmap, rotation)
+                        if (source !== photo.bitmap) photo.bitmap.recycle()
+                        var mask: Bitmap? = null
+                        var normals: Bitmap? = null
+                        try {
+                            val needsMask = recipe.adjustments.skinSmooth > 0f ||
+                                recipe.adjustments.backgroundDim > 0f || recipe.light.enabled
+                            if (needsMask) mask = segmenter.segment(source)
+                            if (recipe.light.enabled) {
+                                val depth = depthEstimator.estimate(source)
+                                normals = if (depth == null) RelightMap.build(source, mask)
+                                    else RelightMap.buildFromDepth(source, depth, mask)
+                            }
+                            val local = recipe.copy(subjectMask = mask, relightNormals = normals)
+                            renderOutput(source, local, options, photo.exif, false)
+                            needsMask && mask == null
+                        } finally {
+                            normals?.recycle()
+                            mask?.recycle()
+                            source.recycle()
+                        }
                     }
-                    try {
-                        val cropped = cropBitmap(rendered, recipe.crop)
-                        val squared = if (recipe.squarePic) padToSquare(cropped, recipe.squareBgStyle, recipe.squareBlur) else cropped
-                        val finalBitmap = applyWatermark(squared)
-                        withContext(Dispatchers.IO) { saveToGallery(finalBitmap) }
-                        if (finalBitmap !== squared) finalBitmap.recycle()
-                        if (squared !== cropped) squared.recycle()
-                        if (cropped !== rendered) cropped.recycle()
-                    } finally {
-                        rendered.recycle()
-                    }
-                }.onSuccess { done++ }
+                    if (missingMask) skipped++
+                    done++
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (failure: OutOfMemoryError) {
+                    failed.addAll(uris.drop(index))
+                    android.util.Log.w("BatchExport", "Insufficient memory for original resolution", failure)
+                    break
+                } catch (failure: Exception) {
+                    failed.add(uri)
+                    android.util.Log.w("BatchExport", "Could not export item " + (index + 1), failure)
+                }
             }
+            if (failed.isNotEmpty()) retryAction = { runBatch(failed, recipe, rotation) }
             _state.update {
                 it.copy(
+                    failedBatchCount = failed.size,
                     batchProgress = null,
-                    message = "Batch export complete · $done / ${uris.size} saved"
+                    message = "Batch export complete · " + done + " / " + uris.size + " saved" +
+                        if (skipped == 0) "" else " · No subject mask for " + skipped
                 )
             }
         }
@@ -1767,9 +1864,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        super.onCleared()
         segmenter.close()
         depthEstimator.close()
+        flushDraft()
         loadJob?.cancel()
         maskJob?.cancel()
         depthJob?.cancel()
@@ -1797,13 +1894,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val squareBlur: Float,
         val squareBgStyle: SquareBgStyle,
         val curve: ToneCurve,
-        val hsl: HslSettings
+        val hsl: HslSettings,
+        val studio: StudioRecipe = StudioRecipe()
     )
 
     private data class LoadedPhoto(
         val bitmap: Bitmap,
         val name: String,
-        val exif: Map<String, String> = emptyMap()
+        val exif: Map<String, String>,
+        val originalSize: Size
     )
 
     private companion object {
@@ -1818,7 +1917,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             ExifInterface.TAG_MODEL,
             ExifInterface.TAG_F_NUMBER,
             ExifInterface.TAG_EXPOSURE_TIME,
-            ExifInterface.TAG_ISO_SPEED_RATINGS,
+            ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
             ExifInterface.TAG_FOCAL_LENGTH,
             ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
             ExifInterface.TAG_WHITE_BALANCE,

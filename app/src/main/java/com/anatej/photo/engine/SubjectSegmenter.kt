@@ -1,5 +1,6 @@
 package com.anatej.photo.engine
 
+import androidx.core.graphics.scale
 import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
@@ -26,8 +27,7 @@ class SubjectSegmenter {
         val longest = max(source.width, source.height)
         val scale = min(1f, 640f / longest)
         val input = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                source,
+            source.scale(
                 (source.width * scale).roundToInt().coerceAtLeast(1),
                 (source.height * scale).roundToInt().coerceAtLeast(1),
                 true

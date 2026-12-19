@@ -71,7 +71,9 @@ fun LibraryScreen(
     onBack: () -> Unit,
     onPick: (Uri) -> Unit,
     batchProgress: String? = null,
-    onBatchExport: (List<Uri>) -> Unit = {}
+    retryBatch: (() -> Unit)? = null,
+    recipeName: String? = null,
+    onBatchExport: (List<Uri>, Set<String>) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     var granted by remember { mutableStateOf(PhotoLibrary.canRead(context)) }
@@ -80,6 +82,16 @@ fun LibraryScreen(
     var refreshKey by remember { mutableIntStateOf(0) }
     var selecting by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Uri>() }
+
+    var showGroups by remember { mutableStateOf(false) }
+    if (showGroups) com.anatej.photo.ui.editor.GroupDialog(
+        "Apply edits from $recipeName", "Export ${selected.size}", { showGroups = false }
+    ) { groups ->
+        onBatchExport(selected.toList(), groups)
+        showGroups = false
+        selecting = false
+        selected.clear()
+    }
 
     val openSystemSettings: () -> Unit = {
         context.startActivity(
@@ -107,19 +119,19 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Pal.Text)
                 }
                 Column(Modifier.weight(1f).padding(start = 2.dp)) {
                     Text("Photo library", style = MaterialTheme.typography.titleLarge, color = Pal.Text)
-                    MonoLabel(if (granted) "${images.size} PHOTOS ON DEVICE" else "LOCAL ACCESS", Pal.TextDim)
+                    MonoLabel(if (granted) "${images.size} PHOTOS ON DEVICE" else "LOCAL ACCESS", color = Pal.TextDim)
                 }
                 if (granted) {
                     if (selecting) {
-                        PillChip("Done", false, onClick = { selecting = false; selected.clear() })
+                        PillChip("Cancel", false, onClick = { selecting = false; selected.clear() })
                     } else {
                         Spacer(Modifier.width(6.dp))
-                        PillChip("Select", false, onClick = { selecting = true })
+                        if (recipeName != null && batchProgress?.startsWith("Exporting") != true) PillChip("Batch", false, onClick = { selecting = true })
                     }
                     Spacer(Modifier.width(6.dp))
                     PillChip("Refresh", false, onClick = { refreshKey++ })
@@ -132,7 +144,7 @@ fun LibraryScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    MonoLabel("PRIVATE BY DESIGN", Pal.Accent)
+                    MonoLabel("PRIVATE BY DESIGN", color = Pal.Accent)
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "Browse your photos here.",
@@ -162,7 +174,7 @@ fun LibraryScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    MonoLabel("NO PHOTOS FOUND", Pal.Accent)
+                    MonoLabel("NO PHOTOS FOUND", color = Pal.Accent)
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "The local library is empty, or Android only granted access to selected photos.",
@@ -179,7 +191,7 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MonoLabel("SELECTED PHOTOS ONLY", Pal.TextDim)
+                        MonoLabel("SELECTED PHOTOS ONLY", color = Pal.TextDim)
                         Spacer(Modifier.weight(1f))
                         Text(
                             "CHANGE",
@@ -202,15 +214,16 @@ fun LibraryScreen(
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MonoLabel(batchProgress.uppercase(), Pal.Accent)
+                        Text(batchProgress, Modifier.weight(1f), color = Pal.Accent, style = MaterialTheme.typography.bodySmall)
+                        if (retryBatch != null) androidx.compose.material3.TextButton(retryBatch) { Text("Retry failed") }
                     }
                     Spacer(Modifier.height(4.dp))
                 }
                 Box(Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                        columns = GridCells.Adaptive(108.dp),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(10.dp),
+                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = if (selecting) 96.dp else 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -237,13 +250,11 @@ fun LibraryScreen(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            MonoLabel("${selected.size} SELECTED", Pal.TextDim, modifier = Modifier.weight(1f))
+                            MonoLabel("${selected.size} SELECTED", color = Pal.TextDim, modifier = Modifier.weight(1f))
                             AnatejButton(
-                                text = if (selected.isEmpty()) "Select photos" else "Export ${selected.size} with current edit",
+                                text = if (selected.isEmpty()) "Select photos" else "Choose edits",
                                 onClick = {
-                                    onBatchExport(selected.toList())
-                                    selecting = false
-                                    selected.clear()
+                                    showGroups = true
                                 },
                                 enabled = selected.isNotEmpty()
                             )

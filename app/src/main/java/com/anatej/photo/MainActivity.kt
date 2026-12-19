@@ -1,6 +1,7 @@
 package com.anatej.photo
 
 import android.content.Intent
+import androidx.core.content.IntentCompat
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -35,10 +36,10 @@ class MainActivity : ComponentActivity() {
         // Share-from-other-apps arrives as EXTRA_STREAM; SEND_MULTIPLE carries a list.
         val stream: Any? = when (intent.action) {
             Intent.ACTION_SEND_MULTIPLE -> {
-                val list = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                val list = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 list?.firstOrNull()
             }
-            else -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: intent.data
+            else -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) ?: intent.data
         }
         return stream as? Uri
     }

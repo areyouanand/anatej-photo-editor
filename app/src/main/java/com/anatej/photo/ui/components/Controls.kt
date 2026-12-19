@@ -1,5 +1,6 @@
 package com.anatej.photo.ui.components
 
+import androidx.compose.runtime.mutableLongStateOf
 import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -224,7 +225,7 @@ fun ValueSlider(
     defaultValue: Float = if (0f in range) 0f else range.start
 ) {
     val haptics = LocalHapticFeedback.current
-    var lastTapUpMs by remember { mutableStateOf(0L) }
+    var lastTapUpMs by remember { mutableLongStateOf(0L) }
     val start = range.start
     val end = range.endInclusive
     val trackHeight = if (compact) 34.dp else 40.dp
@@ -361,8 +362,8 @@ fun AnatejSwitch(
 @Composable
 fun MonoLabel(
     text: String,
-    color: Color = Pal.TextDim,
     modifier: Modifier = Modifier,
+    color: Color = Pal.TextDim,
     size: androidx.compose.ui.unit.TextUnit = 9.5.sp
 ) {
     Text(
@@ -405,7 +406,7 @@ fun PillChip(
 }
 
 @Composable
-fun Hairline(color: Color = Pal.Line, modifier: Modifier = Modifier) {
+fun Hairline(modifier: Modifier = Modifier, color: Color = Pal.Line) {
     Box(modifier.fillMaxWidth().height(1.dp).background(color))
 }
 

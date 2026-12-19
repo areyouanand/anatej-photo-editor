@@ -1,9 +1,10 @@
 package com.anatej.photo.ui.settings
 
+import androidx.core.net.toUri
 import android.content.Intent
 import android.os.Build
-import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -74,18 +75,18 @@ fun SettingsScreen(
         ) {
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Pal.Text)
                 }
                 Spacer(Modifier.size(4.dp))
                 Column {
                     Text("Settings", style = MaterialTheme.typography.titleLarge, color = Pal.Text)
-                    MonoLabel("VERSION ${BuildConfig.VERSION_NAME} · BUILD ${BuildConfig.VERSION_CODE}", Pal.TextDim)
+                    MonoLabel("VERSION ${BuildConfig.VERSION_NAME} · BUILD ${BuildConfig.VERSION_CODE}", color = Pal.TextDim)
                 }
             }
 
             Spacer(Modifier.height(18.dp))
-            Section("EDITING")
+            Section("Import")
             SettingCard {
                 SettingRow(
                     title = "Scan on import",
@@ -103,7 +104,7 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(14.dp))
-            Section("EXPORT & PRIVACY")
+            Section("Export defaults")
             SettingCard {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     ValueSlider(
@@ -119,7 +120,7 @@ fun SettingsScreen(
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Text("Output format", style = MaterialTheme.typography.titleMedium, color = Pal.Text)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PillChip("JPEG", exportFormat == "JPEG", onClick = { onExportFormatChange("JPEG") })
                         PillChip("PNG", exportFormat == "PNG", onClick = { onExportFormatChange("PNG") })
                         PillChip(
@@ -130,12 +131,13 @@ fun SettingsScreen(
                         )
                     }
                     if (Build.VERSION.SDK_INT < 34) {
-                        MonoLabel("ULTRA HDR REQUIRES ANDROID 14+", Pal.TextDim)
+                        MonoLabel("ULTRA HDR REQUIRES ANDROID 14+", color = Pal.TextDim)
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("Max resolution", style = MaterialTheme.typography.titleMedium, color = Pal.Text)
+                    Text("Longest edge", style = MaterialTheme.typography.titleMedium, color = Pal.Text)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PillChip("Original", exportMaxDim == 0, onClick = { onExportMaxDimChange(0) })
                         PillChip("1080", exportMaxDim == 1080, onClick = { onExportMaxDimChange(1080) })
                         PillChip("1600", exportMaxDim == 1600, onClick = { onExportMaxDimChange(1600) })
                         PillChip("2048", exportMaxDim == 2048, onClick = { onExportMaxDimChange(2048) })
@@ -168,7 +170,7 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(14.dp))
-            Section("ABOUT")
+            Section("About")
             SettingCard {
                 Column(Modifier.padding(14.dp)) {
                     Text("Anatej Photo Editor", style = MaterialTheme.typography.titleMedium, color = Pal.Text)
@@ -179,11 +181,11 @@ fun SettingsScreen(
                         color = Pal.TextDim
                     )
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PillChip("GitHub", false, onClick = {
                             runCatching {
                                 context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/areyouanand/anatej-photo-editor"))
+                                    Intent(Intent.ACTION_VIEW, "https://github.com/areyouanand/anatej-photo-editor".toUri())
                                 )
                             }
                         })
@@ -192,7 +194,7 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(18.dp))
-            MonoLabel("MADE BY @AREYOUANAND · NO NETWORK · NO ACCOUNT", Pal.TextDim)
+
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -202,7 +204,7 @@ fun SettingsScreen(
 private fun Section(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.titleMedium,
         color = Pal.Accent,
         modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
     )
@@ -210,13 +212,13 @@ private fun Section(title: String) {
 
 @Composable
 private fun SettingCard(content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(Pal.Surface)
-            .border(1.dp, Pal.Line, shape)
+
     ) { content() }
 }
 

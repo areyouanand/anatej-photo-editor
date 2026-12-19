@@ -12,13 +12,13 @@ import androidx.compose.ui.unit.sp
 
 /** Single, cohesive darkroom palette used across the app. */
 object Pal {
-    val Bg = Color(0xFF0B0C0F)
-    val Surface = Color(0xFF14161C)
-    val Surface2 = Color(0xFF1B1E26)
-    val Surface3 = Color(0xFF232732)
-    val Line = Color(0xFF2B303C)
+    val Bg = Color(0xFF101011)
+    val Surface = Color(0xFF19191A)
+    val Surface2 = Color(0xFF222223)
+    val Surface3 = Color(0xFF303031)
+    val Line = Color(0xFF39393A)
     val Text = Color(0xFFF4F2EC)
-    val TextDim = Color(0xFF9AA0AD)
+    val TextDim = Color(0xFFB1B0AE)
     val Accent = Color(0xFFF1A45C)
     val AccentInk = Color(0xFF1C1207)
     val AccentSoft = Color(0xFF3B2A18)
@@ -89,18 +89,18 @@ private val AnatejType = Typography(
         lineHeight = 16.sp
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 14.sp,
         letterSpacing = 0.6.sp
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 9.5.sp,
+        fontSize = 12.sp,
         lineHeight = 12.sp,
-        letterSpacing = 0.9.sp
+        letterSpacing = 0.3.sp
     )
 )
 

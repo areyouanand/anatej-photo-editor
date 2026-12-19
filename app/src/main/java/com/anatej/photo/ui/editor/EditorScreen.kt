@@ -1,5 +1,16 @@
 package com.anatej.photo.ui.editor
 
+import androidx.core.content.edit
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.combinedClickable
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
@@ -73,6 +84,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,13 +113,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class EditorTab(val label: String, val glyph: String) {
-    Auto("Auto", "A"),
-    Light("Light", "L"),
-    Adjust("Adjust", "◐"),
-    Looks("Looks", "◈"),
-    Crop("Crop", "⌗"),
-    Square("Square", "▢")
+private enum class EditorTab(val label: String) {
+    Looks("Looks"), Adjust("Adjust"), Light("Relight"), Frame("Frame")
 }
 
 @Composable
@@ -116,7 +124,15 @@ fun EditorScreen(
     onBack: () -> Unit,
     onOpenPhoto: () -> Unit
 ) {
-    var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var tabIndex by rememberSaveable { mutableIntStateOf(1) }
+    var fullscreen by rememberSaveable(state.photoName) { mutableStateOf(false) }
+    var fit by rememberSaveable(state.photoName) { mutableStateOf(state.squarePic) }
+    var exportOpen by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val panels = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    if (exportOpen) StudioExport(state, viewModel, onDismiss = { exportOpen = false })
+    var zoom by remember(state.source) { mutableFloatStateOf(1f) }
+    var pan by remember(state.source) { mutableStateOf(Offset.Zero) }
     val tabs = EditorTab.entries
     val selectedTab = tabs[tabIndex.coerceIn(0, tabs.lastIndex)]
     val snackbar = remember { SnackbarHostState() }
@@ -126,56 +142,40 @@ fun EditorScreen(
     val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) viewModel.importLuts(uris)
     }
-    var showExitDialog by rememberSaveable { mutableStateOf(false) }
     val requestBack: () -> Unit = {
-        if (state.unsavedChanges) showExitDialog = true else onBack()
+        when {
+            fullscreen -> fullscreen = false
+            state.compare || state.compareSplit -> viewModel.setCompare(false)
+            else -> { viewModel.flushDraft(); onBack() }
+        }
     }
     BackHandler { requestBack() }
-    if (showExitDialog) {
-        AlertDialog(
-            onDismissRequest = { showExitDialog = false },
-            containerColor = Pal.Surface2,
-            titleContentColor = Pal.Text,
-            textContentColor = Pal.TextDim,
-            title = { Text("Discard changes?") },
-            text = {
-                Text(
-                    "You have unsaved edits. If you leave now, they will be discarded.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showExitDialog = false
-                    viewModel.discardSession()
-                    onBack()
-                }) { Text("Discard", color = Pal.Danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExitDialog = false }) { Text("Keep editing", color = Pal.Accent) }
+    val latest by rememberUpdatedState(state)
+    val showingExport by rememberUpdatedState(exportOpen)
+    LaunchedEffect(viewModel) {
+        // Clearing a consumed event must not cancel it. A subsequent action should replace it.
+        androidx.compose.runtime.snapshotFlow { latest.error to latest.message }
+            .filter { (error, message) -> error != null || message != null }
+            .collectLatest { (error, message) ->
+                val notice = error ?: message ?: return@collectLatest
+                if (error != null) viewModel.clearError() else viewModel.clearMessage()
+                if (showingExport && notice == "Saved to Pictures/Anatej") return@collectLatest
+                snackbar.showSnackbar(notice)
             }
-        )
     }
-
-    LaunchedEffect(state.message) {
-        state.message?.let { message ->
-            viewModel.clearMessage()
-            snackbar.showSnackbar(message)
-        }
+    LaunchedEffect(fullscreen) {
+        if (fullscreen) snackbar.currentSnackbarData?.dismiss()
     }
-    LaunchedEffect(state.error) {
-        state.error?.let { error ->
-            viewModel.clearError()
-            snackbar.showSnackbar(error)
-        }
-    }
+    LaunchedEffect(selectedTab) { showMask = false }
 
     Box(Modifier.fillMaxSize()) {
         AnatejBackdrop {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                EditorTopBar(
+                if (!fullscreen) EditorTopBar(
+                    viewModel = viewModel,
                     state = state,
                     onBack = requestBack,
+                    onDiscard = onBack,
                     onUndo = viewModel::undo,
                     onRedo = viewModel::redo,
                     onShare = {
@@ -190,82 +190,118 @@ fun EditorScreen(
                             }
                         }
                     },
-                    onExport = viewModel::export
+                    onExport = { exportOpen = true }
                 )
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                    val wide = maxWidth >= 700.dp
+                    val wide = maxWidth >= 760.dp || (maxWidth > maxHeight * 1.45f && maxWidth >= 560.dp)
+                    val rail: @Composable () -> Unit = {
+                        ToolRail(tabIndex, tabs, expanded, wide) {
+                            viewModel.setCompare(false)
+                            expanded = it == tabIndex && !expanded
+                            tabIndex = it
+                        }
+                    }
                     val previewBlock: @Composable (Modifier) -> Unit = { areaModifier ->
                         PreviewArea(
                             state = state,
                             viewModel = viewModel,
-                            lightEditable = selectedTab == EditorTab.Light && gestureIsLight,
-                            cropEditable = selectedTab == EditorTab.Crop,
-                            showMask = showMask,
+                            lightEditable = !fullscreen && selectedTab == EditorTab.Light && gestureIsLight,
+                            cropEditable = !fullscreen && selectedTab == EditorTab.Frame && !fit,
+                            showMask = !fullscreen && selectedTab == EditorTab.Light && showMask,
+                            fullscreen = fullscreen,
+                            zoom = zoom, pan = pan,
+                            onTransform = { scale, offset -> zoom = scale; pan = offset },
+                            toggleFullscreen = { fullscreen = !fullscreen },
                             onOpenPhoto = onOpenPhoto,
                             modifier = areaModifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                        )
-                        StatusLine(state)
-                        ToolRail(
-                            selectedIndex = tabIndex,
-                            tabs = tabs,
-                            onSelect = { tabIndex = it }
+                                .padding(if (fullscreen) 0.dp else 4.dp)
                         )
                     }
                     val panelBlock: @Composable (Modifier, RoundedCornerShape) -> Unit = { mod, shape ->
                         PanelContainer(modifier = mod, shape = shape) {
-                            when (selectedTab) {
-                                EditorTab.Auto -> AutoPanel(state, viewModel)
-                                EditorTab.Light -> LightPanel(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    showMask = showMask,
-                                    onShowMaskChange = { showMask = it },
-                                    gestureIsLight = gestureIsLight,
-                                    onInteractionMode = { gestureIsLight = it }
-                                )
-                                EditorTab.Adjust -> AdjustPanel(state, viewModel)
-                                EditorTab.Crop -> CropPanel(state, viewModel)
-                                EditorTab.Square -> SquarePanel(state, viewModel)
-                                EditorTab.Looks -> LooksPanel(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    onImportLut = { lutPicker.launch(arrayOf("*/*")) }
-                                )
+                            AnimatedContent(
+                                targetState = selectedTab,
+                                transitionSpec = {
+                                    // Fade through the panel surface so two sets of labels never overlap.
+                                    (fadeIn(tween(110, delayMillis = 70)) togetherWith fadeOut(tween(70))).using(null)
+                                },
+                                label = "Tool change"
+                            ) { tab ->
+                                panels.SaveableStateProvider(tab.name) {
+                                    when (tab) {
+                                        EditorTab.Light -> LightPanel(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            showMask = showMask,
+                                            onShowMaskChange = { showMask = it },
+                                            gestureIsLight = gestureIsLight,
+                                            onInteractionMode = { gestureIsLight = it }
+                                        )
+                                        EditorTab.Adjust -> AdjustPanel(state, viewModel)
+                                        EditorTab.Frame -> Column {
+                                            Row(Modifier.padding(start = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                PillChip("Crop", !fit, onClick = { fit = false })
+                                                PillChip("Square fit", fit, onClick = { fit = true })
+                                            }
+                                            if (fit) SquarePanel(state, viewModel) else CropPanel(state, viewModel)
+                                        }
+                                        EditorTab.Looks -> LooksPanel(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onImportLut = { lutPicker.launch(arrayOf("*/*")) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                    if (wide) {
+                    if (fullscreen) {
+                        previewBlock(Modifier.fillMaxSize())
+                    } else if (wide) {
+                        val panelWidth = (maxWidth * if (expanded) 0.54f else 0.43f).coerceIn(300.dp, if (expanded) 620.dp else 460.dp)
                         Row(Modifier.fillMaxSize()) {
-                            Column(Modifier.weight(1f).fillMaxSize()) { previewBlock(Modifier.weight(1f)) }
-                            panelBlock(
-                                Modifier.width(430.dp).fillMaxSize().padding(start = 4.dp),
-                                RoundedCornerShape(22.dp)
-                            )
+                            previewBlock(Modifier.weight(1f).fillMaxSize())
+                            val animatedWidth by animateDpAsState(panelWidth, tween(200), label = "Tool width")
+                            Column(Modifier.width(animatedWidth).fillMaxSize()) {
+                                rail()
+                                panelBlock(Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(12.dp))
+                            }
                         }
                     } else {
+                        val panelHeight = if (expanded) maxHeight * 0.64f else (maxHeight * if (selectedTab == EditorTab.Looks) 0.48f else 0.39f)
+                            .coerceAtMost(if (selectedTab == EditorTab.Adjust) 260.dp else 350.dp)
                         Column(Modifier.fillMaxSize()) {
                             previewBlock(Modifier.weight(1f))
-                            panelBlock(Modifier, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                            val animatedHeight by animateDpAsState(panelHeight, tween(200), label = "Tool height")
+                            panelBlock(Modifier.fillMaxWidth().height(animatedHeight), RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                            rail()
                         }
                     }
                 }
             }
         }
-        SnackbarHost(
+        if (!fullscreen) SnackbarHost(
             hostState = snackbar,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 56.dp, start = 12.dp, end = 12.dp),
+            snackbar = { data ->
+                androidx.compose.material3.Snackbar(
+                    snackbarData = data, containerColor = Pal.Surface3, contentColor = Pal.Text
+                )
+            }
         )
     }
 }
 
 @Composable
 private fun EditorTopBar(
+    viewModel: EditorViewModel,
     state: EditorUiState,
     onBack: () -> Unit,
+    onDiscard: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onShare: () -> Unit,
@@ -278,30 +314,14 @@ private fun EditorTopBar(
         IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Pal.Text)
         }
-        Column(Modifier.weight(1f).padding(start = 2.dp)) {
-            Text(
-                text = state.photoName,
-                style = MaterialTheme.typography.titleMedium,
-                color = Pal.Text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            MonoLabel(
-                text = when {
-                    state.saving -> "SAVING…"
-                    state.sharing -> "PREPARING SHARE…"
-                    state.isEdited -> "EDITED · ON DEVICE"
-                    else -> "ORIGINAL · ON DEVICE"
-                },
-                color = if (state.isEdited) Pal.Accent else Pal.TextDim
-            )
-        }
+        Spacer(Modifier.weight(1f))
+        StudioActions(state, viewModel, onDiscard)
         GlyphButton("↶", "Undo", state.canUndo && !state.loading, onUndo)
         GlyphButton("↷", "Redo", state.canRedo && !state.loading, onRedo)
         GlyphButton("↗", "Share", !state.sharing && !state.saving && state.source != null, onShare)
         Spacer(Modifier.width(4.dp))
         AnatejButton(
-            text = if (state.saving) "…" else "Save",
+            text = if (state.saving) "…" else "Export",
             onClick = onExport,
             enabled = !state.saving && !state.sharing && state.source != null,
             compact = true
@@ -314,7 +334,7 @@ private fun GlyphButton(glyph: String, description: String, enabled: Boolean, on
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(38.dp).semantics { contentDescription = description }
+        modifier = Modifier.size(44.dp).semantics { contentDescription = description }
     ) {
         Text(
             text = glyph,
@@ -331,28 +351,33 @@ private fun PreviewArea(
     lightEditable: Boolean,
     cropEditable: Boolean,
     showMask: Boolean,
+    fullscreen: Boolean,
+    zoom: Float,
+    pan: Offset,
+    onTransform: (Float, Offset) -> Unit,
+    toggleFullscreen: () -> Unit,
     onOpenPhoto: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(if (cropEditable) 6.dp else 18.dp)
-    var zoom by remember(state.source) { mutableFloatStateOf(1f) }
-    var pan by remember(state.source) { mutableStateOf(Offset.Zero) }
+    val shape = RoundedCornerShape(2.dp)
+
+
     var holdCompare by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val source = state.source
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
         val frameModifier = if (source != null && source.width > 0 && source.height > 0 && maxWidth > 0.dp && maxHeight > 0.dp) {
             val targetAspect = when {
-                state.squarePic && !cropEditable && !(state.compare || holdCompare) -> 1f
-                !cropEditable && state.crop.isCropped && !(state.compare || holdCompare) ->
+                state.squarePic && !cropEditable -> 1f
+                !cropEditable && state.crop.isCropped ->
                     ((state.crop.width * source.width) / (state.crop.height * source.height)).coerceIn(0.25f, 4f)
                 else -> (source.width.toFloat() / source.height.toFloat()).coerceIn(0.25f, 4f)
             }
             val containerAspect = maxWidth / maxHeight
             val (frameW, frameH) = if (targetAspect >= containerAspect) {
-                maxWidth to (maxWidth / targetAspect).coerceIn(140.dp, maxHeight)
+                maxWidth to (maxWidth / targetAspect).coerceIn(0.dp, maxHeight)
             } else {
-                (maxHeight * targetAspect).coerceIn(140.dp, maxWidth) to maxHeight
+                (maxHeight * targetAspect).coerceIn(0.dp, maxWidth) to maxHeight
             }
             Modifier
                 .size(frameW, frameH)
@@ -370,13 +395,15 @@ private fun PreviewArea(
         Box(modifier = frameModifier) {
             if (source != null) {
                 EditorCanvas(
+                    onPhotoTap = toggleFullscreen,
                     bitmap = source,
                     adjustments = state.adjustments,
                     look = state.look,
                     lookStrength = state.lookStrength,
                     light = state.light,
                     lutPreview = state.lutPreview,
-                    lut = state.lut,
+                    studio = state.studio,
+                    lut = state.lut.takeIf { state.studio.isNeutral },
                     lutStrength = state.lutStrength,
                     subjectMask = state.subjectMask,
                     relightOverlay = state.relightOverlay,
@@ -396,10 +423,7 @@ private fun PreviewArea(
                     showMask = showMask,
                     zoom = zoom,
                     pan = pan,
-                    onTransform = { newZoom, newPan ->
-                        zoom = newZoom
-                        pan = newPan
-                    },
+                    onTransform = onTransform,
                     onCompareHold = { active ->
                         holdCompare = active
                         if (active) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -412,51 +436,19 @@ private fun PreviewArea(
                         .then(if (cropEditable) Modifier.padding(12.dp) else Modifier)
                 )
 
-                if (!cropEditable) {
-                    PreviewChip(
-                        text = when {
-                            state.compare || holdCompare -> "ORIGINAL"
-                            state.compareSplit -> "SPLIT · DRAG DIVIDER"
-                            else -> "COMPARE"
-                        },
-                        active = !(state.compare || state.compareSplit || holdCompare),
-                        onClick = viewModel::cycleCompare,
-                        modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-                    )
-                    if (state.light.enabled) {
-                        PreviewChip(
-                            text = if (lightEditable) "DRAG LIGHT" else "LIGHT ON",
-                            active = true,
-                            onClick = { viewModel.setLightEnabled(false) },
-                            modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
-                        )
+                if (!fullscreen && !cropEditable) {
+                    Row(Modifier.align(Alignment.BottomStart).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PreviewChip(if (state.compare) "Edited" else "Original", state.compare || holdCompare,
+                            onClick = { viewModel.setCompare(!state.compare) })
+                        PreviewChip(if (state.compareSplit) "Close split" else "Split", state.compareSplit,
+                            onClick = {
+                                if (state.compareSplit) viewModel.setCompare(false)
+                                else { viewModel.setCompare(true); viewModel.cycleCompare() }
+                            })
                     }
-                    val badge = when {
-                        state.squarePic -> "SQUARE · ${state.squareBgStyle.label}"
-                        state.crop.isCropped -> {
-                            val cw = (state.crop.width * source.width).roundToInt()
-                            val ch = (state.crop.height * source.height).roundToInt()
-                            "${cw} × ${ch}"
-                        }
-                        state.lut != null -> "${state.lutName ?: "LUT"} · ${(state.lutStrength * 100).roundToInt()}%"
-                        state.look.id != Looks.Original.id -> "${state.look.name} · ${(state.lookStrength * 100).roundToInt()}%"
-                        else -> "${source.width} × ${source.height}"
+                    if (zoom > 1f) PreviewChip("Fit", false, Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                        onTransform(1f, Offset.Zero)
                     }
-                    PreviewChip(
-                        text = badge,
-                        active = state.squarePic || state.crop.isCropped || state.lut != null || state.look.id != Looks.Original.id,
-                        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
-                    )
-                    ZoomControls(
-                        zoom = zoom,
-                        onZoomOut = {
-                            zoom = (zoom / 1.5f).coerceAtLeast(1f)
-                            if (zoom <= 1.001f) pan = Offset.Zero
-                        },
-                        onZoomIn = { zoom = (zoom * 1.5f).coerceAtMost(6f) },
-                        onReset = { zoom = 1f; pan = Offset.Zero },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                    )
                 }
             } else if (state.loading) {
                 Column(
@@ -466,7 +458,7 @@ private fun PreviewArea(
                 ) {
                     CircularProgressIndicator(color = Pal.Accent, strokeWidth = 2.dp, modifier = Modifier.size(32.dp))
                     Spacer(Modifier.height(14.dp))
-                    MonoLabel("READING PHOTO", Pal.TextDim)
+                    MonoLabel("READING PHOTO", color = Pal.TextDim)
                 }
             } else {
                 Column(
@@ -474,7 +466,7 @@ private fun PreviewArea(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    MonoLabel("NO PHOTO YET", Pal.Accent)
+                    MonoLabel("NO PHOTO YET", color = Pal.Accent)
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "Open a photo\nto start editing.",
@@ -507,97 +499,12 @@ private fun PreviewChip(
             .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center
     ) {
-        MonoLabel(text, if (active) Pal.Accent else Color.White.copy(alpha = 0.82f))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = if (active) Pal.Accent else Color.White)
     }
 }
 
 @Composable
-private fun ZoomControls(
-    zoom: Float,
-    onZoomOut: () -> Unit,
-    onZoomIn: () -> Unit,
-    onReset: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(Color.Black.copy(alpha = 0.55f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
-            .padding(vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            Modifier.size(34.dp).clickable { onZoomOut() },
-            contentAlignment = Alignment.Center
-        ) { Text("−", color = Color.White, style = MaterialTheme.typography.titleMedium) }
-        Box(
-            Modifier.size(width = 40.dp, height = 26.dp).clickable { onReset() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = String.format(Locale.US, "%.1f×", zoom),
-                style = MaterialTheme.typography.labelSmall,
-                color = Pal.Accent,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-        Box(
-            Modifier.size(34.dp).clickable { onZoomIn() },
-            contentAlignment = Alignment.Center
-        ) { Text("+", color = Color.White, style = MaterialTheme.typography.titleMedium) }
-    }
-}
-
-@Composable
-private fun StatusLine(state: EditorUiState) {
-    val analysis = state.analysis
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        analysis == null -> Pal.TextDim.copy(alpha = 0.5f)
-                        analysis.isDark -> Pal.Accent
-                        else -> Pal.Good
-                    }
-                )
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = when {
-                analysis != null && analysis.subjectConfidence >= 0.25f -> "${analysis.verdict} · SUBJECT FOUND"
-                analysis != null -> analysis.verdict
-                state.source != null -> "NOT SCANNED"
-                state.loading -> "LOADING"
-                else -> "READY"
-            },
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.labelSmall,
-            color = Pal.TextDim,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (analysis != null) {
-            Text(
-                text = String.format(Locale.US, "EV %+.2f", analysis.suggestedExposure),
-                style = MaterialTheme.typography.labelSmall,
-                color = Pal.TextDim,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-    }
-}
-
-@Composable
-private fun ToolRail(selectedIndex: Int, tabs: List<EditorTab>, onSelect: (Int) -> Unit) {
+private fun ToolRail(selectedIndex: Int, tabs: List<EditorTab>, expanded: Boolean, wide: Boolean, onSelect: (Int) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -611,22 +518,22 @@ private fun ToolRail(selectedIndex: Int, tabs: List<EditorTab>, onSelect: (Int) 
                 modifier = Modifier
                     .weight(1f)
                     .clip(shape)
-                    .background(if (selected) Pal.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 7.dp),
+                    .background(animateColorAsState(if (selected) Pal.Accent.copy(alpha = 0.16f) else Color.Transparent, tween(160), label = "Active tool").value)
+                    .selectable(selected = selected, role = Role.Tab) { onSelect(index) }
+                    .padding(vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+
                 Text(
-                    text = tab.glyph,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (selected) Pal.Accent else Pal.TextDim
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = tab.label,
+                    text = tab.label + when {
+                        !selected -> ""
+                        wide -> if (expanded) " ›" else " ‹"
+                        expanded -> " ⌄"
+                        else -> " ⌃"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (selected) Pal.Accent else Pal.TextDim,
-                    fontSize = 8.5.sp,
+                    fontSize = 13.sp,
                     maxLines = 1
                 )
             }
@@ -640,7 +547,7 @@ private fun PanelContainer(
     shape: RoundedCornerShape,
     content: @Composable () -> Unit
 ) {
-    val sized = if (modifier == Modifier) modifier.fillMaxWidth().height(300.dp) else modifier
+    val sized = modifier
     Box(
         modifier = sized
             .border(1.dp, Pal.Line, shape)
@@ -753,7 +660,7 @@ private fun StatCell(label: String, value: String, modifier: Modifier = Modifier
             .border(1.dp, Pal.Line, shape)
             .padding(horizontal = 11.dp, vertical = 8.dp)
     ) {
-        MonoLabel(label, Pal.TextDim, size = 8.5.sp)
+        MonoLabel(label, color = Pal.TextDim, size = 8.5.sp)
         Spacer(Modifier.height(3.dp))
         Text(value, style = MaterialTheme.typography.titleLarge, color = Pal.Text)
     }
@@ -798,7 +705,7 @@ private fun LightPanel(
     ) {
         PanelHeader(
             title = "Portrait light",
-            subtitle = if (light.enabled) "Drag on the photo to move the key light." else "Relight the subject after the shot.",
+            subtitle = if (!light.enabled) "Enable to position the light" else if (gestureIsLight) "Drag to move light" else "Pinch to zoom, drag to pan",
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SmallTextAction("RESET") { viewModel.resetLight() }
@@ -806,7 +713,10 @@ private fun LightPanel(
                 }
             }
         )
-        Spacer(Modifier.height(4.dp))
+        if (light.enabled) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillChip("Move light", gestureIsLight, onClick = { onInteractionMode(true) })
+            PillChip("Pan photo", !gestureIsLight, onClick = { onInteractionMode(false) })
+        }
         ValueSlider(
             label = "Brighten face",
             value = light.intensity.coerceIn(0f, 100f),
@@ -865,7 +775,7 @@ private fun LightPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             MicroLabel("LIGHT DIRECTION")
             Spacer(Modifier.weight(1f))
-            MonoLabel("AZ ${light.azimuth.roundToInt()}° · EL ${light.elevation.roundToInt()}°", Pal.TextDim)
+            MonoLabel("AZ ${light.azimuth.roundToInt()}° · EL ${light.elevation.roundToInt()}°", color = Pal.TextDim)
         }
         DirectionPad(
             light = light,
@@ -888,14 +798,7 @@ private fun LightPanel(
                 })
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-            MicroLabel("DRAG ON PHOTO")
-            Spacer(Modifier.weight(1f))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                PillChip("Moves light", gestureIsLight, onClick = { onInteractionMode(true) })
-                PillChip("Pans photo", !gestureIsLight, onClick = { onInteractionMode(false) })
-            }
-        }
+
         ValueSlider(
             label = "Radius",
             value = light.radius,
@@ -972,7 +875,7 @@ private fun LightPanel(
         MonoLabel(
             "LIGHT POSITION ${(light.x * 100).roundToInt()} / ${(light.y * 100).roundToInt()}" +
                 if (analysis != null) " · SUBJECT CONFIDENCE ${(analysis.subjectConfidence * 100).roundToInt()}%" else "",
-            Pal.TextDim
+            color = Pal.TextDim
         )
     }
 }
@@ -1027,57 +930,56 @@ private fun DirectionPad(
 
 // -------------------------------------------------------------------- Adjust
 
+private class Parameter(
+    val group: String, val label: String, val key: String,
+    val range: ClosedFloatingPointRange<Float>,
+    val read: (Adjustments) -> Float,
+    val write: Adjustments.(Float) -> Adjustments
+)
+
+private val parameters = listOf(
+    Parameter("Tone", "Exposure", "exposure", -2f..2f, Adjustments::exposure) { copy(exposure = it) },
+    Parameter("Tone", "Contrast", "contrast", -1f..1f, Adjustments::contrast) { copy(contrast = it) },
+    Parameter("Tone", "Highlights", "highlights", -1f..1f, Adjustments::highlights) { copy(highlights = it) },
+    Parameter("Tone", "Shadows", "shadows", -1f..1f, Adjustments::shadows) { copy(shadows = it) },
+    Parameter("Tone", "Whites", "whites", -1f..1f, Adjustments::whites) { copy(whites = it) },
+    Parameter("Tone", "Blacks", "blacks", -1f..1f, Adjustments::blacks) { copy(blacks = it) },
+    Parameter("Color", "Saturation", "saturation", -1f..1f, Adjustments::saturation) { copy(saturation = it) },
+    Parameter("Color", "Temperature", "warmth", -1f..1f, Adjustments::warmth) { copy(warmth = it) },
+    Parameter("Color", "Tint", "tint", -1f..1f, Adjustments::tint) { copy(tint = it) },
+    Parameter("Color", "Shadow tint", "shadowTint", -1f..1f, Adjustments::shadowTint) { copy(shadowTint = it) },
+    Parameter("Color", "Highlight tint", "highlightTint", -1f..1f, Adjustments::highlightTint) { copy(highlightTint = it) },
+    Parameter("Finish", "Fade", "fade", 0f..1f, Adjustments::fade) { copy(fade = it) },
+    Parameter("Finish", "Vignette", "vignette", 0f..1f, Adjustments::vignette) { copy(vignette = it) },
+    Parameter("Finish", "Grain", "grain", 0f..1f, Adjustments::grain) { copy(grain = it) },
+    Parameter("Finish", "Sharpness", "sharpness", -1f..1f, Adjustments::sharpness) { copy(sharpness = it) },
+    Parameter("Finish", "Bloom", "bloom", 0f..1f, Adjustments::bloom) { copy(bloom = it) },
+    Parameter("Finish", "Halation", "halation", 0f..1f, Adjustments::halation) { copy(halation = it) },
+    Parameter("Retouch", "Skin smooth", "skinSmooth", 0f..1f, Adjustments::skinSmooth) { copy(skinSmooth = it) },
+    Parameter("Retouch", "Background dim", "backgroundDim", 0f..1f, Adjustments::backgroundDim) { copy(backgroundDim = it) },
+)
+
 @Composable
 private fun AdjustPanel(state: EditorUiState, viewModel: EditorViewModel) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
-    ) {
-        PanelHeader(
-            title = "Adjust",
-            subtitle = "Light, colour and film finish",
-            trailing = {
-                Text(
-                    text = "RESET",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Pal.Accent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(100))
-                        .clickable { viewModel.resetAdjustments() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+    val prefs = LocalContext.current.getSharedPreferences("tools", 0)
+    var favorites by remember { mutableStateOf(prefs.getStringSet("stars", emptySet()).orEmpty()) }
+    var recent by remember { mutableStateOf(prefs.getString("recent", "").orEmpty().split(",").filter { it.isNotBlank() }) }
+    var group by rememberSaveable { mutableStateOf("Tone") }
+    var selected by rememberSaveable { mutableStateOf("exposure") }
+    val available = when (group) {
+        "Favorites" -> parameters.filter { it.key in favorites }
+        "Recent" -> recent.mapNotNull { key -> parameters.find { it.key == key } }
+        else -> parameters.filter { it.group == group }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Tone", "Color", "Curves", "Mixer", "Finish", "Retouch", "Favorites", "Recent", "Auto").forEach { name ->
+                PillChip(name, group == name, onClick = { group = name })
             }
-        )
-        MicroLabel("LIGHT")
-        val a = state.adjustments
-        AdjustSlider("Exposure", a.exposure, -2f..2f, { "${String.format(Locale.US, "%+.2f", it)} EV" }, viewModel, "adj.exposure") { v -> copy(exposure = v) }
-        AdjustSlider("Contrast", a.contrast, -1f..1f, ::signedPercent, viewModel, "adj.contrast") { v -> copy(contrast = v) }
-        AdjustSlider("Highlights", a.highlights, -1f..1f, ::signedPercent, viewModel, "adj.highlights") { v -> copy(highlights = v) }
-        AdjustSlider("Shadows", a.shadows, -1f..1f, ::signedPercent, viewModel, "adj.shadows") { v -> copy(shadows = v) }
-        AdjustSlider("Whites", a.whites, -1f..1f, ::signedPercent, viewModel, "adj.whites") { v -> copy(whites = v) }
-        AdjustSlider("Blacks", a.blacks, -1f..1f, ::signedPercent, viewModel, "adj.blacks") { v -> copy(blacks = v) }
-        MicroLabel("COLOR")
-        AdjustSlider("Saturation", a.saturation, -1f..1f, ::signedPercent, viewModel, "adj.saturation") { v -> copy(saturation = v) }
-        AdjustSlider("Temperature", a.warmth, -1f..1f, ::signedPercent, viewModel, "adj.warmth") { v -> copy(warmth = v) }
-        AdjustSlider("Tint", a.tint, -1f..1f, ::signedPercent, viewModel, "adj.tint") { v -> copy(tint = v) }
-        AnatejButton(
-            text = "Auto white balance",
-            onClick = viewModel::autoWhiteBalance,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            compact = true,
-            filled = false
-        )
-        AdjustSlider("Shadow tint", a.shadowTint, -1f..1f, ::signedPercent, viewModel, "adj.shadowTint") { v -> copy(shadowTint = v) }
-        AdjustSlider("Highlight tint", a.highlightTint, -1f..1f, ::signedPercent, viewModel, "adj.highlightTint") { v -> copy(highlightTint = v) }
-        MicroLabel("FINISH")
-        AdjustSlider("Fade", a.fade, 0f..1f, ::percent, viewModel, "adj.fade") { v -> copy(fade = v) }
-        AdjustSlider("Vignette", a.vignette, 0f..1f, ::percent, viewModel, "adj.vignette") { v -> copy(vignette = v) }
-        AdjustSlider("Grain", a.grain, 0f..1f, ::percent, viewModel, "adj.grain") { v -> copy(grain = v) }
-        AdjustSlider("Sharpness", a.sharpness, -1f..1f, ::signedPercent, viewModel, "adj.sharpness") { v -> copy(sharpness = v) }
-        AdjustSlider("Bloom", a.bloom, 0f..1f, ::percent, viewModel, "adj.bloom") { v -> copy(bloom = v) }
-        AdjustSlider("Halation", a.halation, 0f..1f, ::percent, viewModel, "adj.halation") { v -> copy(halation = v) }
-        MicroLabel("RETOUCH · SUBJECT MASK")
-        AdjustSlider("Skin smooth", a.skinSmooth, 0f..1f, ::percent, viewModel, "adj.skinSmooth") { v -> copy(skinSmooth = v) }
-        AdjustSlider("Background dim", a.backgroundDim, 0f..1f, ::percent, viewModel, "adj.backgroundDim") { v -> copy(backgroundDim = v) }
+        }
+        when (group) {
+            "Auto" -> Box(Modifier.fillMaxWidth().height(370.dp)) { AutoPanel(state, viewModel) }
+            "Curves" -> {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
             MicroLabel("TONE CURVE")
             Spacer(Modifier.weight(1f))
@@ -1088,6 +990,8 @@ private fun AdjustPanel(state: EditorUiState, viewModel: EditorViewModel) {
             onChange = viewModel::setCurve,
             modifier = Modifier.fillMaxWidth().height(150.dp).padding(vertical = 4.dp)
         )
+            }
+            "Mixer" -> {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
             MicroLabel("HSL · COLOR MIXER")
             Spacer(Modifier.weight(1f))
@@ -1095,6 +999,70 @@ private fun AdjustPanel(state: EditorUiState, viewModel: EditorViewModel) {
         }
         HslEditor(state = state, viewModel = viewModel)
         Spacer(Modifier.height(12.dp))
+            }
+            else -> {
+                val p = available.find { it.key == selected } ?: available.firstOrNull()
+                if (p == null) {
+                    Text(
+                        if (group == "Recent") "Select an adjustment to see it here."
+                        else "Long press an adjustment name to add it to Favorites.",
+                        Modifier.padding(16.dp), color = Pal.TextDim
+                    )
+                    return@Column
+                }
+                androidx.compose.runtime.key(group) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        available.forEach { item ->
+                            Text(item.label + (if (item.key in favorites) " ★" else "") + if (item.read(state.adjustments) != 0f) " •" else "",
+                                Modifier.favoriteGesture(item.key in favorites, {
+                                    favorites = if (item.key in favorites) favorites - item.key else favorites + item.key
+                                    prefs.edit { putStringSet("stars", favorites) }
+                                }) {
+                                    selected = item.key
+                                    recent = (listOf(selected) + recent).distinct().take(8)
+                                    prefs.edit { putString("recent", recent.joinToString(",")) }
+                                }.padding(vertical = 12.dp),
+                                color = if (item == p) Pal.Accent else Pal.TextDim,
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                val value = p.read(state.adjustments)
+                val scale = if (p.key == "exposure") 1f else 100f
+                fun change(v: Float) = viewModel.updateAdjustments("adj." + p.key) { p.write.invoke(it, v) }
+                var editing by remember(p) { mutableStateOf(false) }
+                ValueSlider(label = p.label, value = value, range = p.range, onChange = { change(it) },
+                    format = { if (scale == 1f) String.format(Locale.US, "%+.2f EV", it) else signedPercent(it) }, defaultValue = 0f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val pinned = p.key in favorites
+                    IconButton(onClick = {
+                        favorites = if (pinned) favorites - p.key else favorites + p.key
+                        prefs.edit { putStringSet("stars", favorites) }
+                    }) {
+                        Text(if (pinned) "★" else "☆", Modifier.semantics { contentDescription = if (pinned) "Remove " + p.label + " from favorites" else "Add " + p.label + " to favorites" }, color = Pal.Accent, fontSize = 21.sp)
+                    }
+                    TextButton(onClick = { editing = true }) { Text("Enter value", color = Pal.Text) }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { change(0f) }) { Text("Reset", color = Pal.Accent) }
+                }
+                if (group == "Color") TextButton(onClick = viewModel::autoWhiteBalance) { Text("Auto white balance", color = Pal.Accent) }
+                if (group in listOf("Tone", "Color", "Finish", "Retouch")) {
+                    TextButton(onClick = {
+                        viewModel.updateAdjustments("reset." + group) { a -> available.fold(a) { acc, item -> item.write.invoke(acc, 0f) } }
+                    }) { Text("Reset " + group.lowercase(), color = Pal.TextDim) }
+                }
+                if (editing) {
+                    var input by remember { mutableStateOf(String.format(Locale.US, "%.2f", value * scale)) }
+                    val number = input.trim().replace(',', '.').toFloatOrNull()?.div(scale)?.takeIf { it in p.range }
+                    AlertDialog(onDismissRequest = { editing = false },
+                        title = { Text(p.label + if (scale == 1f) " (EV)" else " (%)") },
+                        text = { OutlinedTextField(input, { input = it }, singleLine = true, isError = number == null,
+                            label = { Text("${p.range.start * scale} to ${p.range.endInclusive * scale}") }) },
+                        confirmButton = { TextButton(enabled = number != null, onClick = { number?.let { change(it) }; editing = false }) { Text("Apply") } },
+                        dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } })
+                }
+            }
+        }
     }
 }
 
@@ -1119,7 +1087,7 @@ private fun CurveEditor(
 ) {
     val curveNow by rememberUpdatedState(curve)
     val changeNow by rememberUpdatedState(onChange)
-    var activeIndex by remember { mutableStateOf(-1) }
+    var activeIndex by remember { mutableIntStateOf(-1) }
     val xs = remember { floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f) }
     Canvas(
         modifier = modifier
@@ -1212,26 +1180,13 @@ private fun HslEditor(state: EditorUiState, viewModel: EditorViewModel) {
     )
 }
 
-@Composable
-private fun AdjustSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    format: (Float) -> String,
-    viewModel: EditorViewModel,
-    key: String,
-    transform: Adjustments.(Float) -> Adjustments
-) {
-    ValueSlider(
-        label = label,
-        value = value,
-        range = range,
-        onChange = { v -> viewModel.updateAdjustments(key) { it.transform(v) } },
-        format = format
-    )
-}
-
 // -------------------------------------------------------------------- Looks
+
+@Composable
+private fun compactLookGrid(): Boolean {
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    return with(androidx.compose.ui.platform.LocalDensity.current) { window.height.toDp() < 480.dp }
+}
 
 @Composable
 private fun LooksPanel(
@@ -1245,20 +1200,22 @@ private fun LooksPanel(
             else LookSeries.Cinema.name
         )
     }
+    val prefs = LocalContext.current.getSharedPreferences("tools", 0)
+    var recent by remember { mutableStateOf(prefs.getString("looks", "").orEmpty().split(",").filter { it.isNotBlank() }) }
+    LaunchedEffect(state.look.id) {
+        if (state.look.id != Looks.Original.id) {
+            recent = (listOf(state.look.id) + recent).distinct().take(10)
+            prefs.edit { putString("looks", recent.joinToString(",")) }
+        }
+    }
     val isMine = seriesName == "MINE"
-    val series = if (isMine) null else runCatching { LookSeries.valueOf(seriesName) }.getOrDefault(LookSeries.Cinema)
+    val isRecent = seriesName == "RECENT"
+    val series = if (isMine || isRecent) null else runCatching { LookSeries.valueOf(seriesName) }.getOrDefault(LookSeries.Cinema)
     var presetDialog by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(top = 12.dp)) {
         Column(Modifier.padding(horizontal = 18.dp)) {
-            PanelHeader(
-                title = "Looks",
-                subtitle = when {
-                    isMine -> "Custom recipes saved on this device"
-                    state.look.id != Looks.Original.id -> "${state.look.name} · tap again to disable"
-                    else -> "Film stocks, custom presets and 3D LUTs"
-                }
-            )
+
             if (state.look.id != Looks.Original.id && series != LookSeries.Lut) {
                 Spacer(Modifier.height(2.dp))
                 ValueSlider(
@@ -1287,37 +1244,55 @@ private fun LooksPanel(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item { PillChip("No look", false, onClick = { viewModel.setLook(Looks.Original) }) }
             item { PillChip("My Looks", isMine, onClick = { seriesName = "MINE" }) }
+            if (recent.isNotEmpty()) item { PillChip("Recent", isRecent, onClick = { seriesName = "RECENT" }) }
             items(LookSeries.entries) { s ->
                 PillChip(s.label, selected = s == series, onClick = { seriesName = s.name })
             }
         }
         Spacer(Modifier.height(8.dp))
+        if (!isMine && series != LookSeries.Favourites && !compactLookGrid()) {
+            Text("Long press to favorite", color = Pal.TextDim, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(start = 18.dp, bottom = 6.dp))
+        }
         when (series) {
-            null -> MyPresetsGrid(state, viewModel) { presetName = ""; presetDialog = true }
+            null -> if (isRecent) {
+                LookGrid(recent.mapNotNull { id -> Looks.all.find { it.id == id } }, state, viewModel)
+            } else MyPresetsGrid(state, viewModel) { presetName = ""; presetDialog = true }
             LookSeries.Favourites -> FavouritesGrid(state, viewModel)
             LookSeries.Lut -> LutGrid(state, viewModel, onImportLut)
-            else -> LookGrid(series, state, viewModel)
+            else -> LookGrid(Looks.forSeries(series), state, viewModel)
         }
     }
     if (presetDialog) {
+        var includeLight by remember { mutableStateOf(state.light.enabled) }
+        var includeStudio by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { presetDialog = false },
             containerColor = Pal.Surface2,
             titleContentColor = Pal.Text,
-            title = { Text("Save preset") },
+            title = { Text("Build film recipe") },
             text = {
                 Column {
                     Text(
-                        "Save the current adjustments, look, light, curve and HSL mix as a reusable recipe.",
+                        "Save the current film look, adjustments, curve and color mix. Crop, LUT and brush strokes stay with the photo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Pal.TextDim
                     )
                     Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includeStudio, { includeStudio = it })
+                        Text("Studio effects", color = Pal.Text)
+                    }
+                    if (state.light.enabled) Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includeLight, { includeLight = it })
+                        Text("Portrait lighting", color = Pal.Text)
+                    }
                     OutlinedTextField(
                         value = presetName,
                         onValueChange = { presetName = it.take(32) },
-                        label = { Text("Preset name") },
+                        label = { Text("Recipe name") },
                         singleLine = true
                     )
                 }
@@ -1325,7 +1300,7 @@ private fun LooksPanel(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.savePreset(presetName)
+                        viewModel.savePreset(presetName, includeLight, includeStudio)
                         presetDialog = false
                     },
                     enabled = presetName.isNotBlank()
@@ -1347,12 +1322,12 @@ private fun MyPresetsGrid(
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             MonoLabel(
-                text = if (state.customPresets.isEmpty()) "NO SAVED PRESETS"
-                else "${state.customPresets.size} SAVED PRESETS",
+                text = if (state.customPresets.isEmpty()) "FILM RECIPES"
+                else "${state.customPresets.size} RECIPES",
                 color = Pal.TextDim
             )
             Spacer(Modifier.weight(1f))
-            PillChip("Save current edit", true, onClick = onSaveClick)
+            PillChip("Build recipe", true, onClick = onSaveClick)
         }
         Spacer(Modifier.height(8.dp))
         if (state.customPresets.isEmpty()) {
@@ -1409,6 +1384,7 @@ private fun MyPresetsGrid(
                                 if (preset.light.enabled) append(" · LIGHT")
                                 if (!preset.curve.isIdentity) append(" · CURVE")
                                 if (!preset.hsl.isIdentity) append(" · HSL")
+                                if (!preset.studio.isNeutral) append(" · STUDIO")
                             },
                             color = Pal.Accent,
                             size = 8.sp
@@ -1421,8 +1397,7 @@ private fun MyPresetsGrid(
 }
 
 @Composable
-private fun LookGrid(series: LookSeries, state: EditorUiState, viewModel: EditorViewModel) {
-    val looks = remember(series) { Looks.forSeries(series) }
+private fun LookGrid(looks: List<Look>, state: EditorUiState, viewModel: EditorViewModel) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
@@ -1450,7 +1425,7 @@ private fun FavouritesGrid(state: EditorUiState, viewModel: EditorViewModel) {
     if (favLooks.isEmpty() && favLuts.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(
-                text = "Tap ☆ on any look or LUT to pin it here.",
+                text = "Long press any look or LUT to add it here.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Pal.TextDim,
                 textAlign = TextAlign.Center
@@ -1550,13 +1525,13 @@ private fun LookCard(
             .clip(shape)
             .background(Pal.Surface2)
             .border(1.5.dp, if (selected) Pal.Accent else Pal.Line, shape)
-            .clickable { onSelect() }
+            .favoriteGesture(favourite, onFavourite, onSelect)
             .padding(6.dp)
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(72.dp)
+                .height(if (compactLookGrid()) 44.dp else 72.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(Pal.Bg)
         ) {
@@ -1568,7 +1543,7 @@ private fun LookCard(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            FavouriteBadge(favourite, onFavourite, Modifier.align(Alignment.TopEnd).padding(4.dp))
+            FavouriteBadge(favourite, Modifier.align(Alignment.TopEnd).padding(4.dp))
             if (selected) {
                 Box(
                     Modifier
@@ -1618,13 +1593,13 @@ private fun LutCard(
             .clip(shape)
             .background(Pal.Surface2)
             .border(1.5.dp, if (selected) Pal.Accent else Pal.Line, shape)
-            .clickable { onSelect() }
+            .favoriteGesture(favourite, onFavourite, onSelect)
             .padding(6.dp)
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(72.dp)
+                .height(if (compactLookGrid()) 44.dp else 72.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(Pal.Surface3)
         ) {
@@ -1643,7 +1618,7 @@ private fun LutCard(
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
-            FavouriteBadge(favourite, onFavourite, Modifier.align(Alignment.TopEnd).padding(4.dp))
+            FavouriteBadge(favourite, Modifier.align(Alignment.TopEnd).padding(4.dp))
             if (selected) {
                 Box(
                     Modifier
@@ -1669,24 +1644,31 @@ private fun LutCard(
 }
 
 @Composable
-private fun FavouriteBadge(favourite: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .size(26.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = if (favourite) "★" else "☆",
-            color = if (favourite) Pal.Accent else Color.White.copy(alpha = 0.85f),
-            style = MaterialTheme.typography.titleMedium,
-            fontSize = 15.sp
-        )
-    }
+private fun Modifier.favoriteGesture(pinned: Boolean, toggle: () -> Unit, select: () -> Unit): Modifier {
+    val feedback = LocalHapticFeedback.current
+    return combinedClickable(
+        onClick = select,
+        onLongClickLabel = if (pinned) "Remove from favorites" else "Add to favorites",
+        onLongClick = {
+            feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            toggle()
+        }
+    )
 }
 
+@Composable
+private fun FavouriteBadge(favourite: Boolean, modifier: Modifier = Modifier) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = favourite, modifier = modifier,
+        enter = androidx.compose.animation.scaleIn() + androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut()
+    ) {
+        Box(Modifier.size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = .68f))
+            .semantics { contentDescription = "In favorites" }, contentAlignment = Alignment.Center) {
+            Text("★", color = Pal.Accent, fontSize = 16.sp)
+        }
+    }
+}
 // -------------------------------------------------------------------- Crop
 
 @Composable
@@ -1736,7 +1718,7 @@ private fun CropPanel(state: EditorUiState, viewModel: EditorViewModel) {
             MonoLabel(
                 "CROP ${(crop.width * source.width).roundToInt()} × ${(crop.height * source.height).roundToInt()}" +
                     if (abs(crop.straighten) > 0.05f) " · STRAIGHTEN ${String.format(Locale.US, "%+.1f°", crop.straighten)}" else "",
-                Pal.TextDim
+                color = Pal.TextDim
             )
         }
     }
@@ -1750,7 +1732,7 @@ private fun SquarePanel(state: EditorUiState, viewModel: EditorViewModel) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)
     ) {
         PanelHeader(
-            title = "Square Pic",
+            title = "Square fit",
             subtitle = "Fit the whole frame into a 1:1 post with styled bars.",
             trailing = { AnatejSwitch(checked = state.squarePic, onCheckedChange = viewModel::setSquarePic) }
         )

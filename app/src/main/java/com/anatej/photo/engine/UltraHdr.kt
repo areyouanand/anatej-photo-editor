@@ -1,5 +1,6 @@
 package com.anatej.photo.engine
 
+import androidx.core.graphics.scale
 import android.graphics.Bitmap
 import android.graphics.Gainmap
 import android.os.Build
@@ -65,7 +66,7 @@ object UltraHdr {
         private fun buildGainmapBitmap(source: Bitmap): Bitmap {
             val gw = max(1, source.width / 4)
             val gh = max(1, source.height / 4)
-            val scaled = Bitmap.createScaledBitmap(source, gw, gh, true)
+            val scaled = source.scale(gw, gh, true)
             val pixels = IntArray(gw * gh)
             scaled.getPixels(pixels, 0, gw, 0, 0, gw, gh)
             if (scaled !== source) scaled.recycle()

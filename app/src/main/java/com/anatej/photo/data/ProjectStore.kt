@@ -1,6 +1,8 @@
 package com.anatej.photo.data
 
 import android.content.Context
+import com.anatej.photo.model.StudioRecipe
+import com.anatej.photo.model.Lut3D
 import com.anatej.photo.model.Adjustments
 import com.anatej.photo.model.CropRect
 import com.anatej.photo.model.CustomPreset
@@ -37,7 +39,9 @@ class ProjectStore(context: Context) {
         val hsl: HslSettings,
         val lutName: String?,
         val lutStrength: Float,
-        val hasLut: Boolean
+        val hasLut: Boolean,
+        val studio: StudioRecipe = StudioRecipe(),
+        val lutKey: String? = null
     )
 
     fun loadPresets(): List<CustomPreset> = runCatching {
@@ -50,6 +54,7 @@ class ProjectStore(context: Context) {
                     CustomPreset(
                         id = o.optString("id"),
                         name = o.optString("name"),
+                        studio = StudioRecipe.decode(o.optString("studio")),
                         adjustments = adjustmentsFromJson(o.optJSONObject("adjustments")),
                         lookId = o.optString("lookId", Looks.Original.id),
                         lookStrength = o.optDouble("lookStrength", 1.0).toFloat(),
@@ -72,6 +77,7 @@ class ProjectStore(context: Context) {
                     JSONObject().apply {
                         put("id", p.id)
                         put("name", p.name)
+                        put("studio", p.studio.encode())
                         put("adjustments", adjustmentsJson(p.adjustments))
                         put("lookId", p.lookId)
                         put("lookStrength", p.lookStrength.toDouble())
@@ -85,7 +91,9 @@ class ProjectStore(context: Context) {
         }
     }
 
-    fun loadSession(): SavedSession? = runCatching {
+    fun loadSession(): SavedSession? = read(sessionFile)
+
+    private fun read(sessionFile: File): SavedSession? = runCatching {
         if (!sessionFile.exists()) return null
         val o = JSONObject(sessionFile.readText())
         val uri = o.optString("uri")
@@ -109,14 +117,22 @@ class ProjectStore(context: Context) {
             hsl = hslFromJson(o.optJSONObject("hsl")),
             lutName = o.optString("lutName").takeIf { it.isNotBlank() && it != "null" },
             lutStrength = o.optDouble("lutStrength", 1.0).toFloat(),
-            hasLut = o.optBoolean("hasLut", false)
+            lutKey = o.optString("lutKey").takeIf { it.isNotBlank() },
+            hasLut = o.optBoolean("hasLut", false),
+            studio = runCatching { StudioRecipe.decode(o.optString("studio")) }.getOrDefault(StudioRecipe())
         )
     }.getOrNull()
 
     fun saveSession(s: SavedSession) {
+        write(project(s.uri), s)
+        write(sessionFile, s)
+    }
+
+    private fun write(sessionFile: File, s: SavedSession) {
         runCatching {
             val o = JSONObject().apply {
                 put("uri", s.uri)
+                put("studio", s.studio.encode())
                 put("photoName", s.photoName)
                 put("adjustments", adjustmentsJson(s.adjustments))
                 put("lookId", s.lookId)
@@ -132,12 +148,68 @@ class ProjectStore(context: Context) {
                 put("lutName", s.lutName ?: JSONObject.NULL)
                 put("lutStrength", s.lutStrength.toDouble())
                 put("hasLut", s.hasLut)
+                put("lutKey", s.lutKey)
             }
-            sessionFile.writeText(o.toString())
+            val atomic = android.util.AtomicFile(sessionFile)
+            val stream = atomic.startWrite()
+            try {
+                stream.write(o.toString().toByteArray())
+                atomic.finishWrite(stream)
+            } catch (error: Exception) {
+                atomic.failWrite(stream)
+                throw error
+            }
         }
     }
 
-    fun clearSession() {
+    private val drafts = File(dir, "drafts").apply { mkdirs() }
+    private fun key(uri: String) = java.util.UUID.nameUUIDFromBytes(uri.toByteArray()).toString()
+    private fun project(uri: String) = File(drafts, key(uri) + ".json")
+    fun find(uri: String) = read(project(uri))
+    fun projects() = drafts.listFiles().orEmpty().filter { it.extension == "json" }
+        .sortedByDescending { it.lastModified() }.mapNotNull(::read)
+    private fun versionsDir(uri: String) = File(drafts, key(uri)).apply { mkdirs() }
+    fun saveVersion(s: SavedSession, name: String) {
+        val safe = android.util.Base64.encodeToString(name.toByteArray(), 11)
+        write(File(versionsDir(s.uri), "${System.currentTimeMillis()}-$safe.json"), s)
+    }
+    fun versions(uri: String) = versionsDir(uri).listFiles().orEmpty().filter { it.extension == "json" }
+        .sortedByDescending { it.lastModified() }.mapNotNull { file ->
+            val session = read(file) ?: return@mapNotNull null
+            val name = String(android.util.Base64.decode(file.nameWithoutExtension.substringAfter('-'), 11))
+            name to session
+        }
+    private var cachedLut: Lut3D? = null
+    private var cachedKey: String? = null
+
+    fun cacheLut(lut: Lut3D?): String? {
+        if (lut == null) return null
+        if (lut === cachedLut) return cachedKey
+        return runCatching {
+            val bytes = java.nio.ByteBuffer.allocate(lut.data.size * 4)
+            bytes.asFloatBuffer().put(lut.data)
+            val id = java.util.UUID.nameUUIDFromBytes(bytes.array()).toString()
+            val file = File(drafts, "$id.lut")
+            if (!file.exists()) file.outputStream().buffered().use { it.write(bytes.array()) }
+            cachedLut = lut
+            cachedKey = id
+            id
+        }.getOrNull()
+    }
+
+    fun loadLut(session: SavedSession): Lut3D? {
+        val id = session.lutKey ?: return null
+        if (id == cachedKey) return cachedLut
+        return runCatching {
+            val file = File(drafts, "${java.util.UUID.fromString(id)}.lut")
+            val buffer = java.nio.ByteBuffer.wrap(file.readBytes()).asFloatBuffer()
+            val size = Math.round(Math.cbrt(buffer.remaining() / 3.0)).toInt()
+            Lut3D(session.lutName ?: "Saved LUT", size, FloatArray(buffer.remaining()).also { buffer.get(it) })
+        }.getOrNull()
+    }
+    fun clearSession(uri: String) {
+        project(uri).delete()
+        if (loadSession()?.uri != uri) return
         runCatching { sessionFile.delete() }
     }
 

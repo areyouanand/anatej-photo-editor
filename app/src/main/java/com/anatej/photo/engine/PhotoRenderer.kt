@@ -1,6 +1,9 @@
 package com.anatej.photo.engine
 
+import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
+import com.anatej.photo.model.StudioRecipe
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
@@ -37,7 +40,8 @@ object PhotoRenderer {
         relightNormals: Bitmap? = null,
         bakeEffects: Boolean = true,
         curve: ToneCurve = ToneCurve.Identity,
-        hsl: HslSettings = HslSettings()
+        hsl: HslSettings = HslSettings(),
+        studio: StudioRecipe = StudioRecipe()
     ): Bitmap {
         val stock = look.scaled(lookStrength)
         val exposure = (adjustments.exposure + stock.exposure).coerceIn(-3f, 3f)
@@ -57,7 +61,9 @@ object PhotoRenderer {
         val shadowTint = (adjustments.shadowTint + stock.shadowTint).coerceIn(-1f, 1f)
         val highlightTint = (adjustments.highlightTint + stock.highlightTint).coerceIn(-1f, 1f)
 
-        val out = scaleBitmap(source, maxDim)
+        val scaled = scaleBitmap(source, maxDim)
+        val out = StudioEffects.apply(scaled, studio)
+        if (out !== scaled) scaled.recycle()
         val w = out.width
         val h = out.height
         val pixels = IntArray(w * h)
@@ -93,7 +99,7 @@ object PhotoRenderer {
             val scaled = if (subjectMask.width == w && subjectMask.height == h) {
                 subjectMask
             } else {
-                Bitmap.createScaledBitmap(subjectMask, w, h, true)
+                subjectMask.scale(w, h, true)
             }
             val maskPixels = IntArray(w * h)
             scaled.getPixels(maskPixels, 0, w, 0, 0, w, h)
@@ -109,7 +115,7 @@ object PhotoRenderer {
             val scaled = if (relightNormals.width == w && relightNormals.height == h) {
                 relightNormals
             } else {
-                Bitmap.createScaledBitmap(relightNormals, w, h, true)
+                relightNormals.scale(w, h, true)
             }
             val normals = IntArray(w * h)
             scaled.getPixels(normals, 0, w, 0, 0, w, h)
@@ -567,7 +573,7 @@ object PhotoRenderer {
         val scale = if (maxDim > 0) min(1f, maxDim.toFloat() / longest) else 1f
         val w = max(1, (source.width * scale).roundToInt())
         val h = max(1, (source.height * scale).roundToInt())
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawBitmap(
             source,

@@ -1,5 +1,6 @@
 package com.anatej.photo
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,10 +41,10 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
 
     var scanOnImport by remember { mutableStateOf(settings.scanOnImport) }
     var subjectMasking by remember { mutableStateOf(settings.subjectMasking) }
-    var exportQuality by remember { mutableStateOf(settings.exportQuality) }
+    var exportQuality by remember { mutableIntStateOf(settings.exportQuality) }
     var preserveExif by remember { mutableStateOf(settings.preserveExif) }
     var exportFormat by remember { mutableStateOf(settings.exportFormat) }
-    var exportMaxDim by remember { mutableStateOf(settings.exportMaxDim) }
+    var exportMaxDim by remember { mutableIntStateOf(settings.exportMaxDim) }
     var watermarkEnabled by remember { mutableStateOf(settings.watermarkEnabled) }
     var watermarkText by remember { mutableStateOf(settings.watermarkText) }
 
@@ -78,6 +79,14 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
     }
 
     val openSettings: () -> Unit = {
+        scanOnImport = settings.scanOnImport
+        subjectMasking = settings.subjectMasking
+        exportQuality = settings.exportQuality
+        exportFormat = settings.exportFormat
+        exportMaxDim = settings.exportMaxDim
+        watermarkEnabled = settings.watermarkEnabled
+        watermarkText = settings.watermarkText
+        preserveExif = settings.preserveExif
         returnScreen = screen
         screen = "settings"
     }
@@ -106,8 +115,10 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
                             viewModel.loadPhoto(uri, scanOnImport, subjectMasking)
                             screen = "editor"
                         },
-                        batchProgress = state.batchProgress,
-                        onBatchExport = { uris -> viewModel.batchExport(uris) }
+                        batchProgress = state.batchProgress ?: state.message?.takeIf { it.startsWith("Batch export") },
+                        retryBatch = if (state.failedBatchCount > 0 && state.batchProgress == null) viewModel::retryBatch else null,
+                        recipeName = state.photoName.takeIf { state.source != null },
+                        onBatchExport = { uris, groups -> viewModel.batchExport(uris, groups) }
                     )
 
                     "settings" -> SettingsScreen(
@@ -167,6 +178,7 @@ fun AnatejApp(pendingUri: MutableState<Uri?>? = null) {
                     )
 
                     else -> HomeScreen(
+                        onProject = { viewModel.resumeProject(it); screen = "editor" },
                         hasSession = state.source != null || state.hasSavedSession,
                         sessionName = if (state.source != null) state.photoName
                         else (state.savedSessionName ?: sessionName),

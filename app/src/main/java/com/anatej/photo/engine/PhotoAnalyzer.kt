@@ -1,5 +1,6 @@
 package com.anatej.photo.engine
 
+import androidx.core.graphics.scale
 import android.graphics.Bitmap
 import com.anatej.photo.model.PhotoAnalysis
 import kotlin.math.abs
@@ -26,7 +27,7 @@ object PhotoAnalyzer {
     fun analyze(bitmap: Bitmap): PhotoAnalysis {
         val targetW = 96
         val targetH = max(1, (bitmap.height * (targetW.toFloat() / bitmap.width)).roundToInt())
-        val proxy = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        val proxy = bitmap.scale(targetW, targetH, true)
         val w = proxy.width
         val h = proxy.height
         val pixels = IntArray(w * h)
@@ -117,8 +118,8 @@ object PhotoAnalyzer {
         val confidence: Float
         if (useSkin) {
             if (skinCount > 12) {
-                subjectX = ((skinMinX + skinMaxX) * 0.5f / w).toFloat().coerceIn(0f, 1f)
-                subjectY = ((skinMinY + (skinMaxY - skinMinY) * 0.45f) / h).toFloat().coerceIn(0f, 1f)
+                subjectX = ((skinMinX + skinMaxX) * 0.5f / w).coerceIn(0f, 1f)
+                subjectY = ((skinMinY + (skinMaxY - skinMinY) * 0.45f) / h).coerceIn(0f, 1f)
             } else {
                 subjectX = (skinX / skinWeight / w).toFloat().coerceIn(0f, 1f)
                 subjectY = (skinY / skinWeight / h).toFloat().coerceIn(0f, 1f)

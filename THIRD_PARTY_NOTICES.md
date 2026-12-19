@@ -16,9 +16,9 @@ Anatej Photo Editor bundles the following runtime components and model assets.
 - Bundled model: `selfiesegmentation_mlkit-256x256-2021_01_19-v1215.f16.tflite`
 - Provided by Google under the [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms).
 
-## TensorFlow Lite
+## LiteRT (TensorFlow Lite)
 
-- Artifact: `org.tensorflow:tensorflow-lite`
+- Artifact: `com.google.ai.edge.litert:litert`
 - License: Apache License 2.0
 
 ## AndroidX / Jetpack Compose / Kotlin

@@ -1,5 +1,6 @@
 package com.anatej.photo.engine
 
+import androidx.core.graphics.scale
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
@@ -54,7 +55,7 @@ class DepthEstimator(context: Context) {
                 return@withLock null
             }
 
-            val scaled = Bitmap.createScaledBitmap(bitmap, INPUT_SIZE, INPUT_SIZE, true)
+            val scaled = bitmap.scale(INPUT_SIZE, INPUT_SIZE, true)
             val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
             scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
             if (scaled !== bitmap) scaled.recycle()

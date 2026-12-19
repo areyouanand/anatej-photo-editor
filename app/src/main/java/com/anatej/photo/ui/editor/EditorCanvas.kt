@@ -98,6 +98,7 @@ fun EditorCanvas(
     lookStrength: Float,
     light: PortraitLight,
     lutPreview: Bitmap?,
+    modifier: Modifier = Modifier,
     lut: Lut3D? = null,
     lutStrength: Float = 1f,
     subjectMask: Bitmap?,
@@ -119,14 +120,15 @@ fun EditorCanvas(
     zoom: Float,
     pan: Offset,
     onTransform: (Float, Offset) -> Unit,
+    studio: com.anatej.photo.model.StudioRecipe = com.anatej.photo.model.StudioRecipe(),
+    onPhotoTap: () -> Unit = {},
     onCompareHold: (Boolean) -> Unit,
-    onLightPosition: (Float, Float) -> Unit,
-    modifier: Modifier = Modifier
+    onLightPosition: (Float, Float) -> Unit
 ) {
     val display = if (compare) bitmap else (lutPreview ?: bitmap)
     val gpuLutActive = !compare && lut != null && lutPreview == null && lutStrength > 0.001f && Build.VERSION.SDK_INT >= 33
     val gpuLutAtlas = remember(lut, gpuLutActive) {
-        if (gpuLutActive && lut != null) GpuLut.buildAtlas(lut) else null
+        if (gpuLutActive) GpuLut.buildAtlas(lut) else null
     }
     val gpuLutRenderer = remember(display, gpuLutAtlas) {
         if (Build.VERSION.SDK_INT >= 33 && gpuLutAtlas != null && lut != null) {
@@ -176,6 +178,7 @@ fun EditorCanvas(
     val cropNow by rememberUpdatedState(crop)
     val cropCallback by rememberUpdatedState(onCropChange)
     val cropEditableNow by rememberUpdatedState(cropEditable)
+    val currentTap by rememberUpdatedState(onPhotoTap)
     val compareSplitNow by rememberUpdatedState(compareSplit)
     val splitCallback by rememberUpdatedState(onSplitChange)
 
@@ -441,6 +444,7 @@ fun EditorCanvas(
         .pointerInput(cropEditable, compareSplit) {
             if (cropEditable || compareSplit) return@pointerInput
             detectTapGestures(
+                onTap = { currentTap() },
                 onPress = {
                     val result = kotlinx.coroutines.withTimeoutOrNull(
                         viewConfiguration.longPressTimeoutMillis
@@ -457,7 +461,7 @@ fun EditorCanvas(
         }
 
     Canvas(modifier = modifier.then(gestureModifier)) {
-        val showCroppedViewport = !cropEditable && crop.isCropped && !compare
+        val showCroppedViewport = !cropEditable && crop.isCropped
         val effW = if (showCroppedViewport) crop.width * display.width else display.width.toFloat()
         val effH = if (showCroppedViewport) crop.height * display.height else display.height.toFloat()
         val base = fitRect(size.width, size.height, effW, effH)
@@ -471,7 +475,7 @@ fun EditorCanvas(
         val sqRect = Rect(centerX - sqSide / 2f, centerY - sqSide / 2f, centerX + sqSide / 2f, centerY + sqSide / 2f)
 
         // Square Pic background (behind the fitted photo)
-        if (squarePic && !compare && !cropEditable) {
+        if (squarePic && !cropEditable) {
             clipRect(sqRect.left, sqRect.top, sqRect.right, sqRect.bottom) {
                 when (squareBgStyle) {
                     SquareBgStyle.Black -> drawRect(Color.Black, sqRect.topLeft, sqRect.size)
@@ -510,7 +514,7 @@ fun EditorCanvas(
             }
         }
 
-        val viewRect = if (squarePic && !compare && !cropEditable) {
+        val viewRect = if (squarePic && !cropEditable) {
             val fitScale = min(sqSide / effW, sqSide / effH)
             val fw = effW * fitScale
             val fh = effH * fitScale
@@ -626,7 +630,7 @@ fun EditorCanvas(
                                     blendMode = BlendMode.Multiply,
                                     filterQuality = FilterQuality.Medium
                                 )
-                            } else if (useMask && maskImage != null) {
+                            } else if (useMask) {
                                 drawIntoCanvas { canvas ->
                                     canvas.saveLayer(full, Paint())
                                     drawShadow()
@@ -655,7 +659,7 @@ fun EditorCanvas(
                                     colorFilter = filter,
                                     filterQuality = FilterQuality.Medium
                                 )
-                            } else if (useMask && maskImage != null) {
+                            } else if (useMask) {
                                 drawIntoCanvas { canvas ->
                                     canvas.saveLayer(full, Paint())
                                     drawRadialKey()
@@ -789,9 +793,7 @@ fun EditorCanvas(
             }
         }
 
-        if (compare) {
-            renderGrade(viewRect, viewRect, viewRect.center, 0f, 1f, false)
-        } else if (cropEditable) {
+        if (cropEditable) {
             // Full frame behind the crop box (dimmed) and the exact exported result inside it.
             clipRect(viewRect.left, viewRect.top, viewRect.right, viewRect.bottom) {
                 drawImage(
@@ -830,6 +832,12 @@ fun EditorCanvas(
             val deg = crop.straighten
             val sZoom = if (abs(deg) > 0.05f) straightenZoom(deg, effW, effH) else 1f
             renderGrade(viewRect, fullRect, viewRect.center, deg, sZoom, true)
+            if (!compare && studio.border > 0f) {
+                val bounds = if (squarePic) sqRect else viewRect
+                val stroke = studio.border * min(bounds.width, bounds.height)
+                drawRect(Color(studio.paper), bounds.topLeft + Offset(stroke/2, stroke/2),
+                    androidx.compose.ui.geometry.Size(bounds.width-stroke, bounds.height-stroke), style = Stroke(stroke))
+            }
             if (compareSplit) {
                 val splitX = viewRect.left + viewRect.width * splitFraction.coerceIn(0.05f, 0.95f)
                 val leftClip = Rect(viewRect.left, viewRect.top, splitX, viewRect.bottom)
@@ -846,7 +854,7 @@ fun EditorCanvas(
             }
         }
 
-        if (squarePic && !compare && !cropEditable) {
+        if (squarePic && !cropEditable) {
             drawRect(
                 color = Color.White.copy(alpha = 0.22f),
                 topLeft = sqRect.topLeft,

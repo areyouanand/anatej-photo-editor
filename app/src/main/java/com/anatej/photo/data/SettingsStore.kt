@@ -1,5 +1,6 @@
 package com.anatej.photo.data
 
+import androidx.core.content.edit
 import android.content.Context
 
 /** Small local preference store. No sync, no accounts, no network. */
@@ -10,50 +11,50 @@ class SettingsStore(context: Context) {
 
     var scanOnImport: Boolean
         get() = prefs.getBoolean(KEY_SCAN_ON_IMPORT, true)
-        set(value) = prefs.edit().putBoolean(KEY_SCAN_ON_IMPORT, value).apply()
+        set(value) = prefs.edit { putBoolean(KEY_SCAN_ON_IMPORT, value) }
 
     var subjectMasking: Boolean
         get() = prefs.getBoolean(KEY_SUBJECT_MASK, true)
-        set(value) = prefs.edit().putBoolean(KEY_SUBJECT_MASK, value).apply()
+        set(value) = prefs.edit { putBoolean(KEY_SUBJECT_MASK, value) }
 
     var autoRescueStrength: Float
         get() = prefs.getFloat(KEY_RESCUE, 1f).coerceIn(0.3f, 2f)
-        set(value) = prefs.edit().putFloat(KEY_RESCUE, value.coerceIn(0.3f, 2f)).apply()
+        set(value) = prefs.edit { putFloat(KEY_RESCUE, value.coerceIn(0.3f, 2f)) }
 
     var exportQuality: Int
         get() = prefs.getInt(KEY_EXPORT_QUALITY, 95).coerceIn(70, 100)
-        set(value) = prefs.edit().putInt(KEY_EXPORT_QUALITY, value.coerceIn(70, 100)).apply()
+        set(value) = prefs.edit { putInt(KEY_EXPORT_QUALITY, value.coerceIn(70, 100)) }
 
     var preserveExif: Boolean
         get() = prefs.getBoolean(KEY_PRESERVE_EXIF, true)
-        set(value) = prefs.edit().putBoolean(KEY_PRESERVE_EXIF, value).apply()
+        set(value) = prefs.edit { putBoolean(KEY_PRESERVE_EXIF, value) }
 
     var exportFormat: String
         get() = prefs.getString(KEY_EXPORT_FORMAT, "JPEG") ?: "JPEG"
-        set(value) = prefs.edit().putString(KEY_EXPORT_FORMAT, when (value) { "PNG" -> "PNG"; "UltraHDR" -> "UltraHDR"; else -> "JPEG" }).apply()
+        set(value) = prefs.edit { putString(KEY_EXPORT_FORMAT, when (value) { "PNG" -> "PNG"; "UltraHDR" -> "UltraHDR"; else -> "JPEG" }) }
 
     var exportMaxDim: Int
-        get() = prefs.getInt(KEY_EXPORT_MAX_DIM, 3000).coerceIn(1080, 4096)
-        set(value) = prefs.edit().putInt(KEY_EXPORT_MAX_DIM, value.coerceIn(1080, 4096)).apply()
+        get() = prefs.getInt(KEY_EXPORT_MAX_DIM, 3000).let { if (it == 0) 0 else it.coerceIn(1080, 4096) }
+        set(value) = prefs.edit { putInt(KEY_EXPORT_MAX_DIM, value.let { if (it == 0) 0 else it.coerceIn(1080, 4096) }) }
 
     var watermarkEnabled: Boolean
         get() = prefs.getBoolean(KEY_WATERMARK_ENABLED, false)
-        set(value) = prefs.edit().putBoolean(KEY_WATERMARK_ENABLED, value).apply()
+        set(value) = prefs.edit { putBoolean(KEY_WATERMARK_ENABLED, value) }
 
     var watermarkText: String
         get() = prefs.getString(KEY_WATERMARK_TEXT, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_WATERMARK_TEXT, value.take(48)).apply()
+        set(value) = prefs.edit { putString(KEY_WATERMARK_TEXT, value.take(48)) }
 
     var favouriteLooks: Set<String>
         get() = prefs.getStringSet(KEY_FAVOURITE_LOOKS, emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet(KEY_FAVOURITE_LOOKS, HashSet(value)).apply()
+        set(value) = prefs.edit { putStringSet(KEY_FAVOURITE_LOOKS, HashSet(value)) }
 
     var favouriteLuts: Set<String>
         get() = prefs.getStringSet(KEY_FAVOURITE_LUTS, emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet(KEY_FAVOURITE_LUTS, HashSet(value)).apply()
+        set(value) = prefs.edit { putStringSet(KEY_FAVOURITE_LUTS, HashSet(value)) }
 
     fun restoreDefaults() {
-        prefs.edit().clear().apply()
+        prefs.edit { clear() }
     }
 
     private companion object {

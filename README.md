@@ -1,60 +1,38 @@
 # Anatej Photo Editor
 
-**Developed by [@areyouanand](https://github.com/areyouanand) · [github.com/areyouanand/anatej-photo-editor](https://github.com/areyouanand/anatej-photo-editor)**
+An offline Android photo editor by [@areyouanand](https://github.com/areyouanand). Import a photo, build a film recipe, adjust light and color, then export a separate copy. Editing, depth estimation and subject masking run on the device.
 
-**Anatej Photo Editor** is an offline portrait and film studio for Android. Scanning,
-segmentation, relighting, grading, LUTs and export all run on the phone. The manifest
-declares **no INTERNET permission**.
+[Download the latest release](https://github.com/areyouanand/anatej-photo-editor/releases/latest) · [Editing guide](docs/editor-guide.md) · [Emulator checks](docs/emulator-qa.md)
 
-Kotlin + Jetpack Compose, with one cohesive darkroom interface (deep charcoal surfaces,
-warm amber accent, monospace labels) that adapts to phones and wide screens.
+## Installation
+
+Requires Android 10 or newer. Choose one APK from the release.
+
+| APK suffix | Device |
+| --- | --- |
+| arm64-v8a | Most Android phones and tablets |
+| armeabi-v7a | 32-bit ARM devices |
+| x86_64 | Compatible Chromebooks and emulators |
+| universal | All three supported architectures |
+
+Install over the previous GitHub release to retain app data. The SHA256SUMS.txt attachment lists the hashes of all four APKs.
 
 ## Editor
 
-Six tools live in a bottom rail beside a live, adaptive preview:
+- **Looks** previews film stocks and imported 3D LUTs on your photo. Long press a thumbnail to add or remove a favorite without applying it. Save your own recipes under My Looks.
+- **Adjust** includes exposure, color, white balance, curves, the eight-band color mixer, film effects, skin smoothing and background dimming. Long press an adjustment name to pin it. Enter exact values or double tap the slider to reset.
+- **Relight** uses a bundled MiDaS depth model and ML Kit subject segmentation. Choose whether dragging moves the light or pans the photo.
+- **Frame** combines interactive crop, straighten, rotation, flip and square fit. Use blurred, black or white padding to keep the whole image.
 
-- **Auto** — histogram and subject scan, auto-rescue strength, one-tap rescue.
-- **Light** — portrait relight powered by bundled MiDaS-small depth and ML Kit subject
-  masking. Simple *Brighten face* slider with auto placement, plus advanced tools: six key
-  presets, direction pad, softbox / flashlight style, radius, softness, fill, warmth,
-  spill and mask view.
-- **Adjust** — grouped Light / Color / Finish sliders: exposure, contrast,
-  highlights/shadows/whites/blacks, saturation, warmth, split-toning, fade, vignette,
-  grain, sharpness, bloom and halation. Every slider resets on double tap and claims
-  horizontal drags only, so panels scroll safely.
-- **Looks** — 31 parameterised film stocks across Cinema, Fujifilm, Kodak, Basic,
-  Nikon/Leica and Hasselblad with live per-photo thumbnails, strength and tap-to-disable
-  toggle. Favourites section. Dedicated **3D LUT** section with 45 bundled `.cube` LUTs
-  (plus user import, multi-select, persistent active LUT and progressive graded
-  thumbnails).
-- **Crop** — interactive corner/edge handles with 34 dp hit radius, inside-box drag,
-  7 aspect locks, straighten ±45° with inscribed zoom, rotate 90°, flip and reset. The
-  crop box previews the exact exported result, including straighten.
-- **Square** — Square Pic with blurred/black/white bars and a blur-strength control.
+Tap a tool again to expand it. Hold the photo to compare or drag the Split divider. The three-dot menu contains history, named versions, selective edit transfer, histogram and clipping warnings, color wheels, brush, gradient, lens correction and borders.
 
-The top bar holds back, undo, redo, share and Save. Hold the preview to compare with the
-original, or tap the BEFORE / AFTER chip for a persistent compare. Pinch to zoom 1–6×,
-drag to pan or move the key light. On wide screens the tool panel docks to the right.
+Back saves the draft locally. Keep the original image accessible so its draft can reopen. Export creates a separate image in Pictures/Anatej. Choose JPEG, PNG or Ultra HDR, set the long edge or keep the original size, and optionally add a watermark. Batch export recalculates subject and lighting data per photo.
 
-## Fixes and reliability work in this rewrite
+## Limits
 
-- Rotate and flip are non-destructive orientation state: they participate in undo/redo,
-  reset cleanly, transform crop and light positions, and re-derive the mask and analysis.
-- Crop aspect changes preserve straighten; crop-tab preview matches the export transform.
-- Square Pic preview uses a real blurred cover background driven by the blur slider.
-- Relight overlays respect active LUTs and the live colour grade.
-- Pixel pipeline remains **LUT → grade → relight → crop/straighten → square → film
-  enhancements → JPEG encode**, with safe EXIF copied on export (GPS never read).
-
-## Screenshots
-
-| Home | Editor (wide) | Portrait light |
-| --- | --- | --- |
-| ![](docs/screenshots/home.png) | ![](docs/screenshots/editor.png) | ![](docs/screenshots/portrait-light.png) |
-
-| Looks & LUTs | Crop & straighten | Square Pic |
-| --- | --- | --- |
-| ![](docs/screenshots/lut.png) | ![](docs/screenshots/crop.png) | ![](docs/screenshots/square.png) |
+- RAW decoding depends on Android and the device. A supported embedded preview is labeled when used.
+- Full-size rendering can require considerable memory. Choose a smaller output if the original cannot be processed.
+- Project thumbnails show the source image. Open the project to see the edited version.
 
 ## Permissions
 
@@ -66,100 +44,22 @@ drag to pan or move the key light. On wide screens the tool panel docks to the r
 
 If library access is denied, use the system photo picker or Files from the Open sheet.
 
-## Build
+## Build and test
 
-Requirements: JDK 17, Android SDK Platform 36, platform-tools.
+Use JDK 17 or later and Android SDK Platform 37.1. Set ANDROID_HOME or configure sdk.dir in local.properties. The app targets API 37 and supports API 29 and newer.
 
-```bash
-echo "sdk.dir=/path/to/Android/Sdk" > local.properties
-./gradlew :app:assembleDebug
-# ABI splits: install the slice that matches the device (arm64 covers modern phones)
+~~~sh
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
-```
+~~~
 
-Tests: `./gradlew :app:testDebugUnitTest`. Lint: `./gradlew :app:lintDebug`.
+On Windows, use gradlew.bat and the [isolated emulator launcher](tools/Start-PhotoQA.ps1). For a release, configure storeFile, storePassword, keyAlias and keyPassword in the ignored keystore.properties file. Keep the keystore outside the repository.
 
-The build produces per-ABI APKs because it bundles the 32 MB MiDaS-small model plus ML Kit
-and TensorFlow Lite native libraries:
+~~~sh
+./gradlew :app:lintRelease :app:assembleRelease
+~~~
 
-| APK | Size |
-| --- | --- |
-| `app-arm64-v8a-debug.apk` | ~87 MB |
-| `app-armeabi-v7a-debug.apk` | ~80 MB |
-| `app-universal-debug.apk` | ~104 MB |
-
-`x86`/`x86_64` are excluded. Model attribution is in `THIRD_PARTY_NOTICES.md` and
-`app/src/main/assets/MIDAS_LICENSE.txt`.
-
-## Project map
-
-```
-app/src/main/java/com/anatej/photo/
-├── MainActivity.kt              edge-to-edge host + VIEW/SEND image intents
-├── AnatejApp.kt                 navigation, persisted settings, source sheet
-├── data/
-│   ├── SettingsStore.kt         local preferences
-│   └── PhotoLibrary.kt          MediaStore query + permission helpers
-├── model/
-│   ├── EditorModels.kt          adjustments, light, looks, crop, UI state
-│   └── Lut3D.kt                 trilinear 3D LUT sampling
-├── engine/
-│   ├── PhotoAnalyzer.kt         histogram + skin/saliency subject detection
-│   ├── PhotoRenderer.kt         CPU export + LUT + depth relight + preview matrix
-│   ├── CubeLutParser.kt         strict 3D .cube parser
-│   ├── DepthEstimator.kt        bundled MiDaS-small TFLite depth
-│   ├── RelightMap.kt            normals, light/shadow layers, blurred backgrounds
-│   └── SubjectSegmenter.kt      bundled ML Kit selfie segmentation
-└── ui/
-    ├── theme/Design.kt          single darkroom theme + tokens
-    ├── components/              controls, backdrop, aperture mark, source sheet
-    ├── home/HomeScreen.kt
-    ├── editor/                  EditorScreen, EditorCanvas, EditorViewModel
-    ├── library/LibraryScreen.kt
-    └── settings/SettingsScreen.kt
-```
-
-## Known constraints
-
-- MiDaS-small outputs relative depth at 256×256; the normal map is 384 px on the long
-  edge, so sub-pixel facial detail is limited. Extremely flat lighting gives a subtle
-  effect.
-- LUT strength still rebakes the 1280 px preview base (~90 ms); tone and look sliders are
-  immediate.
-- Source decode caps at 2560 px; straighten rotates at export resolution.
-- Debug builds only; R8/shrinking and a signed release config are still open.
-- No RAW decode, batch export, or session persistence across process death.
-
-## New in the latest pass
-
-- **Exit confirmation.** Leaving the editor with unsaved edits asks **Discard changes?**
-  (Discard clears the local session; Keep editing stays).
-- **Session persistence.** The active photo URI and full edit recipe are saved locally
-  after every change, so process death / relaunch offers **Continue editing** on Home.
-- **Split before/after.** The COMPARE chip cycles Compare → Split view → Off; split view
-  shows original on the left and graded photo on the right with a draggable divider.
-- **Curves & HSL.** Five-point luminance tone curve editor and an 8-band HSL color mixer
-  (Hue / Saturation / Luminance per color range), baked through the same preview/export
-  path as LUTs.
-- **White balance.** Temperature/Tint sliders plus Auto white balance from image average.
-- **Retouch & masking.** Skin smoothing and selective Background dim using the subject
-  matte (in preview and export), plus face-aware subject placement from the scan.
-- **Custom presets ("My Looks").** Save the current adjustments + look + light + curve +
-  HSL as a named local preset, apply or delete it, persisted in local JSON.
-- **Export controls.** JPEG/PNG, max resolution presets (1080/1600/2048/3000), optional
-  bottom-right watermark, quality and EXIF settings.
-- **Batch export.** Photo library Select mode exports multiple photos with the current
-  recipe and shows progress.
-- **Undo labels & feedback.** Undo/redo snackbars name the action (e.g. "Undid Crop Drag").
-- **Crop extras.** 2:3 and 4:3 aspect chips, Reset light, more slider polish.
-- **Release build config.** Release uses R8 + resource shrinking and optional local
-  signing from `keystore.properties`. After signing an unsigned release APK, zipalign
-  before signing (`zipalign -p 4 in.apk aligned.apk` then `apksigner sign`); the debug
-  arm64 slice is ~88 MB, the R8 arm64 release APK is ~60 MB (~54 MB armv7).
-
-Not included because they require external native libraries, model assets or vendor
-APIs: RAW/DNG decoding, 10-bit HEIC, blemish/teeth AI retouch, and Play Store upload
-signing.
+Release builds use R8 and resource shrinking. See [third-party notices](THIRD_PARTY_NOTICES.md) and the [MiDaS license](app/src/main/assets/MIDAS_LICENSE.txt).
 
 ## Ultra HDR JPEG export
 
@@ -174,5 +74,5 @@ gainmap container stays intact.
 On Android 13+ (API 33+), the 3D LUT is packed into an atlas and sampled trilinearly in an
 AGSL RuntimeShader, combined with the live colour matrix in the same GPU pass. LUT
 strength and tone sliders update immediately without re-baking the 1280 px preview base.
-When curves, HSL, skin smoothing or portrait light are active (or on API < 33), the CPU
+When Studio effects, curves, HSL, skin smoothing or portrait light are active (or on API < 33), the CPU
 bake path is used so preview and export stay aligned. Export remains CPU-rendered.

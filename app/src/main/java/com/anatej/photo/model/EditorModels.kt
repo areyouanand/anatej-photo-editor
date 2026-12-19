@@ -155,6 +155,7 @@ data class CustomPreset(
     val lookStrength: Float = 1f,
     val light: PortraitLight = PortraitLight(),
     val curve: ToneCurve = ToneCurve.Identity,
+    val studio: StudioRecipe = StudioRecipe(),
     val hsl: HslSettings = HslSettings()
 )
 
@@ -171,7 +172,7 @@ data class LutFileEntry(
 )
 
 enum class LookSeries(val label: String, val ticker: String) {
-    Favourites("Favourites", "STAR"),
+    Favourites("Favorites", "STAR"),
     Cinema("Cinema", "CINE"),
     Fujifilm("Fujifilm", "FUJI"),
     Kodak("Kodak", "FILM"),
@@ -363,6 +364,7 @@ data class PhotoAnalysis(
 }
 
 data class EditorUiState(
+    val studio: StudioRecipe = StudioRecipe(),
     val source: Bitmap? = null,
     val photoName: String = "Untitled frame",
     val analysis: PhotoAnalysis? = null,
@@ -398,6 +400,7 @@ data class EditorUiState(
     val hasSavedSession: Boolean = false,
     val savedSessionName: String? = null,
     val unsavedChanges: Boolean = false,
+    val failedBatchCount: Int = 0,
     val batchProgress: String? = null,
     val maskScanning: Boolean = false,
     val thumbs: Map<String, Bitmap> = emptyMap(),
@@ -411,7 +414,7 @@ data class EditorUiState(
     val error: String? = null
 ) {
     val isEdited: Boolean
-        get() = !adjustments.isNeutral || look.id != Looks.Original.id ||
+        get() = !studio.isNeutral || !adjustments.isNeutral || look.id != Looks.Original.id ||
             light.enabled || lut != null || crop.isCropped || squarePic || isTransformed ||
             !curve.isIdentity || !hsl.isIdentity
 

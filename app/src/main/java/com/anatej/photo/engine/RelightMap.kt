@@ -1,5 +1,7 @@
 package com.anatej.photo.engine
 
+import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -47,10 +49,10 @@ object RelightMap {
         val scaledSource = if (source.width == w && source.height == h) {
             source
         } else {
-            Bitmap.createScaledBitmap(source, w, h, true)
+            source.scale(w, h, true)
         }
         val scaledMask = subjectMask?.let {
-            if (it.width == w && it.height == h) it else Bitmap.createScaledBitmap(it, w, h, true)
+            if (it.width == w && it.height == h) it else it.scale(w, h, true)
         }
 
         val pixels = IntArray(w * h)
@@ -114,7 +116,7 @@ object RelightMap {
         )
         // Cover-fit the square depth field onto the source aspect (crop, don't stretch),
         // so depth geometry is not squeezed on 3:2 / 9:16 frames.
-        val stretched = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val stretched = createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val coverScale = maxOf(w.toFloat(), h.toFloat()) / depth.size.toFloat()
         val dw = depth.size * coverScale
         val dh = depth.size * coverScale
@@ -133,7 +135,7 @@ object RelightMap {
         val blurredDepth = blur5(depthHeight, w, h)
 
         val scaledMask = subjectMask?.let {
-            if (it.width == w && it.height == h) it else Bitmap.createScaledBitmap(it, w, h, true)
+            if (it.width == w && it.height == h) it else it.scale(w, h, true)
         }
         val maskPixels = scaledMask?.let {
             IntArray(w * h).also { mask -> it.getPixels(mask, 0, w, 0, 0, w, h) }
@@ -145,7 +147,7 @@ object RelightMap {
         val scaledSource = if (source.width == w && source.height == h) {
             source
         } else {
-            Bitmap.createScaledBitmap(source, w, h, true)
+            source.scale(w, h, true)
         }
         scaledSource.getPixels(sourcePixels, 0, w, 0, 0, w, h)
         if (scaledSource !== source) scaledSource.recycle()
@@ -216,7 +218,7 @@ object RelightMap {
         val scale = min(1f, maxDim.toFloat() / longest)
         val w = (source.width * scale).roundToInt().coerceAtLeast(8)
         val h = (source.height * scale).roundToInt().coerceAtLeast(8)
-        val scaled = if (source.width == w && source.height == h) source else Bitmap.createScaledBitmap(source, w, h, true)
+        val scaled = if (source.width == w && source.height == h) source else source.scale(w, h, true)
         val pixels = IntArray(w * h)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
         if (scaled !== source) scaled.recycle()
@@ -390,7 +392,7 @@ object RelightMap {
         val pixels = IntArray(w * h)
         normals.getPixels(pixels, 0, w, 0, 0, w, h)
         val srcPixels = source?.let {
-            val scaled = if (it.width == w && it.height == h) it else Bitmap.createScaledBitmap(it, w, h, true)
+            val scaled = if (it.width == w && it.height == h) it else it.scale(w, h, true)
             IntArray(w * h).also { buf ->
                 scaled.getPixels(buf, 0, w, 0, 0, w, h)
                 if (scaled !== it) scaled.recycle()
@@ -506,7 +508,7 @@ object RelightMap {
      */
     fun squareBlurBackground(source: Bitmap, blurStrength: Float, maxDim: Int = 480): Bitmap {
         val side = maxDim.coerceAtLeast(64)
-        val cover = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val cover = createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(cover)
         val scale = maxOf(side.toFloat() / source.width, side.toFloat() / source.height)
         val dw = source.width * scale
