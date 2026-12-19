@@ -11,11 +11,9 @@ Requires Android 10 or newer. Choose one APK from the release.
 | APK suffix | Device |
 | --- | --- |
 | arm64-v8a | Most Android phones and tablets |
-| armeabi-v7a | 32-bit ARM devices |
-| x86_64 | Compatible Chromebooks and emulators |
-| universal | All three supported architectures |
+| universal | All supported architectures |
 
-Install over the previous GitHub release to retain app data. The SHA256SUMS.txt attachment lists the hashes of all four APKs.
+Install over the previous GitHub release to retain app data. The SHA256SUMS.txt attachment lists the hashes of the published APKs.
 
 ## Editor
 
@@ -56,10 +54,10 @@ adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
 On Windows, use gradlew.bat and the [isolated emulator launcher](tools/Start-PhotoQA.ps1). For a release, configure storeFile, storePassword, keyAlias and keyPassword in the ignored keystore.properties file. Keep the keystore outside the repository.
 
 ~~~sh
-./gradlew :app:lintRelease :app:assembleRelease
+./gradlew :app:lintRelease :app:collectReleaseApks
 ~~~
 
-Release builds use R8 and resource shrinking. See [third-party notices](THIRD_PARTY_NOTICES.md) and the [MiDaS license](app/src/main/assets/MIDAS_LICENSE.txt).
+Publish the two signed APKs from `app/build/release-apks/`. Release builds use R8 and resource shrinking. See [third-party notices](THIRD_PARTY_NOTICES.md) and the [MiDaS license](app/src/main/assets/MIDAS_LICENSE.txt).
 
 ## Ultra HDR JPEG export
 

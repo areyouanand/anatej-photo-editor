@@ -119,3 +119,29 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+// Keep the full native library set in the universal APK. Publish only one
+// architecture-specific APK, even when more ABIs are available for testing.
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            if (output.filters.any {
+                    it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI &&
+                        it.identifier != "arm64-v8a"
+                }) {
+                output.enabled.set(false)
+            }
+        }
+    }
+}
+
+tasks.register<Sync>("collectReleaseApks") {
+    dependsOn("assembleRelease")
+    from(layout.buildDirectory.dir("outputs/apk/release")) {
+        include("app-arm64-v8a-release.apk", "app-universal-release.apk")
+    }
+    into(layout.buildDirectory.dir("release-apks"))
+    doFirst {
+        check(source.files.size == 2) { "Expected signed ARM64 and universal APKs. Check release signing." }
+    }
+}
